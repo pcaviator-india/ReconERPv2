@@ -534,6 +534,10 @@ let rfqMasterData = []; // All pending requirements (cached)
       window.enforceSelectionMode();
     });
 
+    if (window.RECON_API && typeof window.RECON_API.syncGlobalConfig === "function") {
+      window.RECON_API.syncGlobalConfig().catch(function () {});
+    }
+
     window.fetchRFQRequirements();
   };
 
@@ -685,7 +689,11 @@ let rfqMasterData = []; // All pending requirements (cached)
         if (statusSel) statusSel.value = "All";
         const siteSel2 = document.getElementById("rfqSiteFilter");
         if (siteSel2) siteSel2.value = "";
-        window.fetchRFQRequirements();
+        if (window.RECON_API && typeof window.RECON_API.syncGlobalConfig === "function") {
+      window.RECON_API.syncGlobalConfig().catch(function () {});
+    }
+
+    window.fetchRFQRequirements();
         return;
       } else {
         window._rfqPreselectRetryAll = false;
@@ -715,7 +723,11 @@ let rfqMasterData = []; // All pending requirements (cached)
         if (statusSel) statusSel.value = "All";
         const siteSel2 = document.getElementById("rfqSiteFilter");
         if (siteSel2) siteSel2.value = "";
-        window.fetchRFQRequirements();
+        if (window.RECON_API && typeof window.RECON_API.syncGlobalConfig === "function") {
+      window.RECON_API.syncGlobalConfig().catch(function () {});
+    }
+
+    window.fetchRFQRequirements();
         return;
       } else {
         window._rfqPreselectRetryAll = false;
@@ -1281,6 +1293,16 @@ window.renderRFQItemsTable = function(order, selectedCat) {
     // fresh user action (internal continuations reuse the existing state).
     if (!isContinuation) {
       setRfqPreviewLoadingState(true);
+      if (window.RECON_API && typeof window.RECON_API.syncGlobalConfig === "function") {
+        window.RECON_API.syncGlobalConfig()
+          .catch(function (err) {
+            console.warn("Failed to refresh system config before RFQ preview:", err);
+          })
+          .finally(function () {
+            window.generatePreviews(true);
+          });
+        return;
+      }
     }
 
     // ==========================================
@@ -1474,6 +1496,54 @@ window.renderRFQItemsTable = function(order, selectedCat) {
           return;
         }
 
+        const buildPreviewItemsTable_ = function (itemList) {
+          const showImagesCol = itemList.some(function (it) {
+            return window.reqImageUrlsOf_ ? window.reqImageUrlsOf_(it.images).length > 0 : false;
+          });
+          const showSupplierNotesCol = itemList.some(function (it) {
+            return rfqSupplierNoteText_(it).trim() !== "";
+          });
+          const imgCellHtml = function (it) {
+            return window.reqImagesTableCellHtml_ ? window.reqImagesTableCellHtml_(it, 40) : "&mdash;";
+          };
+          const supNoteHtml = function (it) {
+            const txt = rfqSupplierNoteText_(it).trim();
+            if (!txt) return "&mdash;";
+            return window.notesToHtml ? window.notesToHtml(txt) : escapeHtml_(txt);
+          };
+          return `
+        <table style="width:100%; border-collapse:collapse; margin:10px 0; font-family: Arial, sans-serif; border: 1px solid #ddd;">
+          <thead>
+            <tr style="background:#f0f0f0;">
+              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">GEO Code</th>
+              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">P/N</th>
+              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Descripción / Description</th>
+              <th style="padding:8px; border:1px solid #ddd; text-align:center; font-size:12px;">Cant.</th>
+              ${showSupplierNotesCol ? '<th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Notas / Notes (Proveedor)</th>' : ''}
+              ${showImagesCol ? '<th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Images</th>' : ''}
+            </tr>
+          </thead>
+          <tbody>
+            ${itemList
+              .map(
+                (item) => `
+              <tr>
+                <td style="padding:6px; border:1px solid #ddd; font-size:12px;">${item.geo}</td>
+                <td style="padding:6px; border:1px solid #ddd; font-size:12px;"><strong>${item.pn || item.p || ""}</strong></td>
+                <td style="padding:6px; border:1px solid #ddd;">
+                  <div style="font-weight:bold; color:#000; font-size:12px; margin-bottom: 1px;">${item.es || item.req_desc || "N/A"}</div>
+                  <div style="color:#666; font-size:10px; font-style: italic;">${item.en || ""}</div>
+                </td>
+                <td style="padding:6px; border:1px solid #ddd; text-align:center; font-size:12px;"><strong>${item.qty}</strong></td>
+                ${showSupplierNotesCol ? '<td style="padding:6px; border:1px solid #ddd; font-size:11px;">' + supNoteHtml(item) + '</td>' : ''}
+                ${showImagesCol ? '<td style="padding:6px; border:1px solid #ddd;">' + imgCellHtml(item) + '</td>' : ''}
+              </tr>`,
+              )
+              .join("")}
+          </tbody>
+        </table>`;
+        };
+
         if (!quoteEmailEnabled) {
           if (grouped["Unassigned"]) {
             html += `<div class="alert alert-warning mb-4">
@@ -1492,45 +1562,7 @@ window.renderRFQItemsTable = function(order, selectedCat) {
             const catLabel = categoryLabelFor(supplierName);
             const supplierInfo = suppliers.find((s) => s.name === supplierName);
             const itemList = grouped[supplierName];
-
-            // Requester photos: conditional Images column so the preview shows
-            // exactly what ships in the RFQ email / quote PDF.
-            const showImagesCol = itemList.some(function (it) {
-              return window.reqImageUrlsOf_ ? window.reqImageUrlsOf_(it.images).length > 0 : false;
-            });
-            const imgCellHtml = function (it) {
-              return window.reqImagesTableCellHtml_ ? window.reqImagesTableCellHtml_(it, 40) : "&mdash;";
-            };
-
-            const tableHtml = `
-          <table style="width:100%; border-collapse:collapse; margin:10px 0; font-family: Arial, sans-serif; border: 1px solid #ddd;">
-            <thead>
-              <tr style="background:#f0f0f0;">
-                <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">GEO Code</th>
-                <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">P/N</th>
-                <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Descripción / Description</th>
-                <th style="padding:8px; border:1px solid #ddd; text-align:center; font-size:12px;">Cant.</th>
-                ${showImagesCol ? '<th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Images</th>' : ''}
-              </tr>
-            </thead>
-            <tbody>
-              ${itemList
-                .map(
-                  (item) => `
-                <tr>
-                  <td style="padding:6px; border:1px solid #ddd; font-size:12px;">${item.geo}</td>
-                  <td style="padding:6px; border:1px solid #ddd; font-size:12px;"><strong>${item.pn || item.p || ""}</strong></td>
-                  <td style="padding:6px; border:1px solid #ddd;">
-                    <div style="font-weight:bold; color:#000; font-size:12px; margin-bottom: 1px;">${item.es || item.req_desc || "N/A"}</div>
-                    <div style="color:#666; font-size:10px; font-style: italic;">${item.en || ""}</div>
-                  </td>
-                  <td style="padding:6px; border:1px solid #ddd; text-align:center; font-size:12px;"><strong>${item.qty}</strong></td>
-                  ${showImagesCol ? '<td style="padding:6px; border:1px solid #ddd;">' + imgCellHtml(item) + '</td>' : ''}
-                </tr>`,
-                )
-                .join("")}
-            </tbody>
-          </table>`;
+            const tableHtml = buildPreviewItemsTable_(itemList);
 
             html += `
           <div class="card shadow-sm border-0 mb-4 rfq-card" data-supplier="${supplierName}">
@@ -1608,45 +1640,7 @@ window.renderRFQItemsTable = function(order, selectedCat) {
           const catLabel = categoryLabelFor(supplierName);
           const supplierInfo = suppliers.find((s) => s.name === supplierName);
           const itemList = grouped[supplierName];
-
-          // Requester photos: conditional Images column so the preview shows
-          // exactly what ships in the supplier RFQ email.
-          const showImagesCol = itemList.some(function (it) {
-            return window.reqImageUrlsOf_ ? window.reqImageUrlsOf_(it.images).length > 0 : false;
-          });
-          const imgCellHtml = function (it) {
-            return window.reqImagesTableCellHtml_ ? window.reqImagesTableCellHtml_(it, 40) : "&mdash;";
-          };
-
-          const tableHtml = `
-        <table style="width:100%; border-collapse:collapse; margin:10px 0; font-family: Arial, sans-serif; border: 1px solid #ddd;">
-          <thead>
-            <tr style="background:#f0f0f0;">
-              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">GEO Code</th>
-              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">P/N</th>
-              <th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Descripción / Description</th>
-              <th style="padding:8px; border:1px solid #ddd; text-align:center; font-size:12px;">Cant.</th>
-              ${showImagesCol ? '<th style="padding:8px; border:1px solid #ddd; text-align:left; font-size:12px;">Images</th>' : ''}
-            </tr>
-          </thead>
-          <tbody>
-            ${itemList
-              .map(
-                (item) => `
-              <tr>
-                <td style="padding:6px; border:1px solid #ddd; font-size:12px;">${item.geo}</td>
-                <td style="padding:6px; border:1px solid #ddd; font-size:12px;"><strong>${item.pn || item.p || ""}</strong></td>
-                <td style="padding:6px; border:1px solid #ddd;">
-                  <div style="font-weight:bold; color:#000; font-size:12px; margin-bottom: 1px;">${item.es || item.req_desc || "N/A"}</div>
-                  <div style="color:#666; font-size:10px; font-style: italic;">${item.en || ""}</div>
-                </td>
-                <td style="padding:6px; border:1px solid #ddd; text-align:center; font-size:12px;"><strong>${item.qty}</strong></td>
-                ${showImagesCol ? '<td style="padding:6px; border:1px solid #ddd;">' + imgCellHtml(item) + '</td>' : ''}
-              </tr>`,
-              )
-              .join("")}
-          </tbody>
-        </table>`;
+          const tableHtml = buildPreviewItemsTable_(itemList);
 
           html += `
         <div class="card shadow-sm border-0 mb-4 rfq-card" data-supplier="${supplierName}">

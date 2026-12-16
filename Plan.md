@@ -771,3 +771,70 @@ Device testing on Chrome DevTools (iPhone SE, iPhone 14/15 Pro Max, Galaxy S23, 
   - `suppliers`: 128 rows intact
   - `users`: 30 rows intact
 
+
+---
+
+## 11. NEW FEATURES — NOTIFICATIONS, CHAT, PO MODULE, PURCHASE LIMITS
+
+### 11.1 Overview
+
+Four new features added to RECON ERP:
+
+| # | Feature | Purpose |
+|---|---------|---------|
+| 1 | **In-App Notifications** | Per-user notification inbox (like email, inside the app). Strictly in-app — goal is to move away from email for transactional updates. |
+| 2 | **Chat System** | 1-to-1 direct messages and 1-to-N group chats. Polling-based on existing Express + D1 stack (zero new infrastructure). |
+| 3 | **PO Module** | Select 1+ quotes from the same supplier → create a Purchase Order in the format from `sample-data/F & S ING PO008663-KMC1.pdf`. PDF generated via `pdfkit`. |
+| 4 | **Purchase Limits + GM Role** | Modular spend limits (daily/weekly/monthly) per site/manager/user. New `gm` role (ADMIN-equivalent) notified on limit breach. No default limits seeded yet — configurable later. |
+
+### 11.2 Database Schema Additions (`api/schema.sql`)
+
+**Notifications (Feature 1):**
+- `notifications` — one row per notification per user (personal inbox)
+- `notification_preferences` — per-user in-app vs email delivery preference (email default OFF)
+
+**Chat (Feature 2):**
+- `conversations` — direct or group conversations
+- `conversation_participants` — who is in each conversation
+- `messages` — individual messages within conversations
+
+**Purchase Orders (Feature 3):**
+- `purchase_orders` — PO header (po_no, supplier, site, status, totals, pdf_url)
+- `po_quotes` — links a PO to its source quotes (supports 1+ quotes from same supplier)
+- `po_items` — PO line items mapped from quote_items
+
+**Purchase Limits (Feature 4):**
+- `purchase_limits` — modular limits (daily/weekly/monthly × site/manager/user)
+- `purchase_limit_usage` — tracked spend per period per scope
+
+### 11.3 Role & Permission Changes
+
+- **New `gm` role** added to `DEFAULT_ROLES` — ADMIN-equivalent full control, permissions tunable later.
+- New module keys: `notifications`, `chat`, `purchase_orders`, `purchase_limits`.
+- GM role granted full permissions on these modules.
+- Existing roles unchanged.
+
+### 11.4 API Endpoints (all JWT-protected)
+
+**Notifications:** `GET/POST /notifications`, `GET /notifications/unread-count`, `PUT /notifications/:id/read`, `PUT /notifications/read-all`, `DELETE /notifications/:id`, `GET/PUT /notification-preferences`
+
+**Chat:** `GET/POST /chat/conversations`, `GET /chat/conversations/:id/messages`, `POST /chat/conversations/:id/messages`, `PUT /chat/messages/:id/read`, `GET /chat/users`
+
+**Purchase Orders:** `GET/POST /purchase-orders`, `GET/PUT/DELETE /purchase-orders/:id`, `GET /purchase-orders/:id/pdf`
+
+**Purchase Limits:** `GET/POST /limits/purchase`, `PUT/DELETE /limits/purchase/:id`, `GET /limits/purchase/usage`, `POST /limits/purchase/check`
+
+### 11.5 Frontend Files
+
+**New modules:** `Notifications.html`+`NotificationsJS.js`, `Chat.html`+`ChatJS.js`, `CreatePO.html`+`CreatePOJS.js`, `Limits.html`+`LimitsJS.js`
+
+**Modified:** `api.js` (new client methods), `Index.html` (nav items + bell icon), `QuoteMgmtJS.js` (multi-select quotes → create PO)
+
+### 11.6 Cross-Cutting Rules
+
+- **Notifications backbone:** Features 2–4 feed in-app notifications to Feature 1 (no email).
+- **PO validation:** All selected quotes in a PO must belong to the same supplier (400 otherwise).
+- **Limit check:** `POST /limits/purchase/check` called before PO creation; breach creates in-app notification to all `gm` users.
+- **Audit:** PO creation, limit changes, limit breaches written to `audit_log`.
+- **No deployment:** Do not commit to GitHub or deploy to Cloudflare until explicitly authorized.
+

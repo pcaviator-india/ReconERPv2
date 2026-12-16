@@ -4,11 +4,13 @@ let _valFilterDebounce = null;
 
 // Configuration for each module
 const valConfig = {
-  'Sites': { title: 'Faenas / Sites', cols: ['Name', 'Suffix'], keys: ['name', 'suffix'] },
+  'Sites': { title: 'Faenas / Sites', cols: ['Name', 'Code', 'Suffix', 'Email', 'Address', 'Latitude', 'Longitude', 'Active'], keys: ['name', 'code', 'suffix', 'email', 'address', 'latitude', 'longitude', 'active'] },
   'Categories': { title: 'Categories', cols: ['Name', 'Email'], keys: ['name', 'email'] }, 
   'SubCats': { title: 'Sub Categories', cols: ['Parent', 'Name'], keys: ['parent', 'name'] },
   'Brands': { title: 'Brands', cols: ['Name'], keys: ['name'] }, 
   'Suppliers': { title: 'Suppliers', cols: ['Name', 'Email'], keys: ['name', 'email'] },
+  'SubAreas': { title: 'Sub Areas (Workshop)', cols: ['Name', 'Email', 'Suffix', 'Active'], keys: ['name', 'email', 'suffix', 'active'] },
+  'Currencies': { title: 'Currencies', cols: ['Name', 'Code', 'Symbol', 'Active'], keys: ['name', 'code', 'symbol', 'active'] },
   'Users': { 
     title: 'User Management', 
     cols: ['ID', 'PIN', 'Name', 'Email', 'Position', 'Site', 'Role', 'Active'], 
@@ -58,12 +60,49 @@ window.initValidationModule = function(type) {
   forceConfigRefresh();
 };
 
+function _escValHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function _buildValDataMap(allData, configArray) {
+  return {
+    'Sites': allData.sites,
+    'Categories': allData.categories,
+    'SubCats': allData.subCats,
+    'SubAreas': allData.subAreas,
+    'Brands': allData.brands,
+    'Suppliers': allData.suppliers,
+    'Currencies': allData.currencies || [],
+    'Users': allData.users,
+    'SystemConfig': configArray
+  };
+}
+
+function _syncValidationCacheAfterCurrencyChange() {
+  if (typeof window.loadValidationCacheSync === 'function') {
+    window.loadValidationCacheSync();
+    return;
+  }
+  if (typeof google !== 'undefined' && google.script && google.script.run) {
+    google.script.run
+      .withSuccessHandler(function(data) {
+        if (data) window.CachedDataVal = data;
+      })
+      .getValidationData();
+  }
+}
+
 function refreshValTable() {
   const tbody = document.getElementById('valTableBody');
   tbody.innerHTML = `<tr><td colspan="10" class="text-center">${i18n('msg_loading_data')}</td></tr>`;
 
-  google.script.run
-    .withSuccessHandler(function(allData) {
+  return (async function () {
+    try {
+      const allData = await RECON_API.getAdminData();
       const configArray = [
         { feature: 'reqEmailEnabled', status: allData.reqEmailEnabled ? "TRUE" : "FALSE" },
         { feature: 'reqPdfEnabled', status: allData.reqPdfEnabled ? "TRUE" : "FALSE" },
@@ -81,32 +120,64 @@ function refreshValTable() {
 
       window.globalConfig = configArray;
 
-      const dataMap = {
-        'Sites': allData.sites,
-        'Categories': allData.categories,
-        'SubCats': allData.subCats,
-        'Brands': allData.brands,
-        'Suppliers': allData.suppliers,
-        'Users': allData.users,
-        'SystemConfig': configArray
-      };
-      
+      const dataMap = _buildValDataMap(allData, configArray);
+     
       currentValData = dataMap[currentValType] || [];
-      
+     
       // Populate site dropdown for Users filter
       _populateValFilterSites(allData.sites || []);
-      
+     
       renderValRows();
-      
+     
       window.cachedCategories = allData.categories || [];
       window.cachedSites = allData.sites || [];
       window.cachedPeople = allData.people || []; // <-- Centralized Roster mapping cache added here
-    })
-    .withFailureHandler(function(err) {
-      console.error("GAS Server Error:", err);
-      tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger">${i18n('msg_error')}: ${err.message}</td></tr>`;
-    })
-    .getAdminData();
+    } catch (err) {
+      console.error('[AdminValJS] getAdminData failed:', err);
+      // Fallback to legacy gas-shim path
+      await new Promise((resolve) => {
+        google.script.run
+          .withSuccessHandler(function(allData) {
+            const configArray = [
+              { feature: 'reqEmailEnabled', status: allData.reqEmailEnabled ? "TRUE" : "FALSE" },
+              { feature: 'reqPdfEnabled', status: allData.reqPdfEnabled ? "TRUE" : "FALSE" },
+              { feature: 'quoEmailEnabled', status: allData.quoEmailEnabled ? "TRUE" : "FALSE" },
+              { feature: 'quoPdfEnabled', status: allData.quoPdfEnabled ? "TRUE" : "FALSE" },
+              // Per-status flags for the "Quote Updated" notification.
+              { feature: 'quoteEmailPending', status: allData.quoteEmailPending ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailQuoted', status: allData.quoteEmailQuoted ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailApproved', status: allData.quoteEmailApproved ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailSent', status: allData.quoteEmailSent ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailReceived', status: allData.quoteEmailReceived ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailDespatched', status: allData.quoteEmailDespatched ? "TRUE" : "FALSE" },
+              { feature: 'quoteEmailFinalReceived', status: allData.quoteEmailFinalReceived ? "TRUE" : "FALSE" }
+            ];
+
+            window.globalConfig = configArray;
+
+            const dataMap = _buildValDataMap(allData, configArray);
+           
+            currentValData = dataMap[currentValType] || [];
+           
+            // Populate site dropdown for Users filter
+            _populateValFilterSites(allData.sites || []);
+           
+            renderValRows();
+           
+            window.cachedCategories = allData.categories || [];
+            window.cachedSites = allData.sites || [];
+            window.cachedPeople = allData.people || []; // <-- Centralized Roster mapping cache added here
+            resolve();
+          })
+          .withFailureHandler(function(err) {
+            console.error("GAS Server Error:", err);
+            tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger">${i18n('msg_error')}: ${err.message}</td></tr>`;
+            resolve();
+          })
+          .getAdminData();
+      });
+    }
+  })();
 }
 
 function renderValRows(data) {
@@ -135,7 +206,9 @@ function renderValRows(data) {
     const config = valConfig[currentValType];
     let row = '<tr>';
     config.keys.forEach((key, kIdx) => {
-      let val = (item && typeof item === 'object') ? (item[key] || "") : item;
+      let val = (item && typeof item === 'object')
+        ? (item[key] != null ? item[key] : "")
+        : item;
       const colLabel = config.cols[kIdx] || key;
       if (currentValType === 'SystemConfig' && key === 'status') {
         const enabled = String(val).toUpperCase() === 'TRUE' || String(val) === '1';
@@ -147,17 +220,26 @@ function renderValRows(data) {
             <span class="small fw-semibold">${enabled ? 'TRUE' : 'FALSE'}</span>
           </div>
         </td>`;
+      } else if (currentValType === 'Currencies' && key === 'active') {
+        const isActive = Number(val) === 1 || String(val).toLowerCase() === 'true';
+        row += `<td data-label="${colLabel}"><span class="badge ${isActive ? 'bg-success' : 'bg-secondary'}">${isActive ? 'Active' : 'Inactive'}</span></td>`;
       } else {
-        row += `<td data-label="${colLabel}">${val}</td>`;
+        row += `<td data-label="${colLabel}">${_escValHtml(val)}</td>`;
       }
     });
+    const deleteBtnHtml = currentValType === 'Currencies'
+      ? `
+          <button class="btn btn-sm btn-outline-danger shadow-sm ms-1" onclick="deleteValItem(${realIdx})" title="Delete">
+            <i class="bi bi-trash"></i>
+          </button>`
+      : '';
     row += currentValType === 'SystemConfig'
       ? '<td class="text-end text-muted small">Toggle to save</td></tr>'
       : `
         <td class="text-end">
           <button class="btn btn-sm btn-outline-primary shadow-sm" onclick="openValModal(${realIdx})">
             <i class="bi bi-pencil"></i>
-          </button>
+          </button>${deleteBtnHtml}
         </td></tr>`;
     return row;
   }).join('');
@@ -175,6 +257,13 @@ window.toggleSystemConfig = function(key, enabled, input) {
     }
     const label = input && input.parentElement ? input.parentElement.querySelector('span') : null;
     if (label) label.textContent = enabled ? 'TRUE' : 'FALSE';
+    if (RECON_API && typeof RECON_API.setGlobalConfigFlag === 'function') {
+      RECON_API.setGlobalConfigFlag(key, enabled);
+    }
+    if (currentValType === 'SystemConfig' && Array.isArray(currentValData)) {
+      const row = currentValData.find((item) => item && item.feature === key);
+      if (row) row.status = enabled ? 'TRUE' : 'FALSE';
+    }
   }).catch(function(err) {
     if (input) input.checked = !enabled;
     alert(i18n('msg_error') + ': ' + String(err && err.message ? err.message : err));
@@ -287,8 +376,14 @@ window.openValModal = function(index = -1) {
   // Inject Employee Dropdown selection context if we are in User Creation (Add Mode)
  // Inject Employee Dropdown selection context if we are in User Creation (Add Mode)
 if (currentValType === 'Users' && index === -1) {
-  const activeUserEmails = currentValData.map(u => String(u.email).toLowerCase().trim());
-  const eligibleRoster = (window.cachedPeople || []).filter(p => p.name && !activeUserEmails.includes(String(p.email).toLowerCase().trim()));
+  const activeUserEmails = currentValData
+    .map(u => String(u.email || '').toLowerCase().trim())
+    .filter(Boolean);
+  const eligibleRoster = (window.cachedPeople || []).filter(p => {
+    if (!p || !p.name || p.active === false) return false;
+    const email = String(p.email || '').toLowerCase().trim();
+    return !email || !activeUserEmails.includes(email);
+  });
 
   eligibleRoster.sort((a, b) => a.name.localeCompare(b.name));
   
@@ -308,15 +403,17 @@ if (currentValType === 'Users' && index === -1) {
 
   config.keys.forEach((key, i) => {
     const label = config.cols[i];
-    let val = (item && typeof item === 'object') ? (item[key] || '') : (item || '');
+    let val = (item && typeof item === 'object')
+      ? (item[key] != null ? item[key] : '')
+      : (item || '');
 
     if (currentValType === 'Users' && key === 'pin' && item && item.pinSet) {
       val = '';
     }
 
-    // Set placeholder token for IDs during instantiation phase
+    // Let admins choose the four-digit login ID when creating an account.
     if (currentValType === 'Users' && key === 'userId' && index === -1) {
-      val = "Auto-generated";
+      val = '';
     }
 
     // 1. DROPDOWN: Parent Category for Sub-Categories
@@ -359,6 +456,16 @@ if (currentValType === 'Users' && index === -1) {
         </select>
       </div>`;
     }
+    // 5. TOGGLE: Active Status for Sub Areas
+    else if (currentValType === 'SubAreas' && key === 'active') {
+      formHtml += `<div class="mb-3">
+        <label class="form-label fw-bold">${label}</label>
+        <select id="val_input_${key}" class="form-select">
+          <option value="1" ${val == "1" ? 'selected':''}>Active</option>
+          <option value="0" ${val == "0" ? 'selected':''}>Inactive</option>
+        </select>
+      </div>`;
+    }
     else if (currentValType === 'SystemConfig' && key === 'status') {
       formHtml += `<div class="mb-3">
         <label class="form-label fw-bold">${label}</label>
@@ -368,16 +475,35 @@ if (currentValType === 'Users' && index === -1) {
         </select>
       </div>`;
     }
-    // 5. DEFAULT & LOCKED MASTERS HANDLING
+    // 5. TOGGLE: Active Status (toggle switch for boolean fields)
+    else if (key === 'active') {
+      const normalizedActive = (val === '' || val == null) ? '1' : String(val);
+      const isActive = normalizedActive === '1' || normalizedActive.toLowerCase() === 'true';
+      formHtml += `
+        <div class="mb-3">
+          <label class="form-label fw-bold">${label}</label>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" role="switch" id="val_input_${key}" ${isActive ? 'checked' : ''}>
+            <label class="form-check-label" for="val_input_${key}">${isActive ? 'Active' : 'Inactive'}</label>
+          </div>
+        </div>
+      `;
+    }
+    // 6. DEFAULT & LOCKED MASTERS HANDLING
     else {
       // Guard Lockout: Prevent typing override on fields mapped from Roster Data
       const coreUserKeys = ['userId', 'name', 'email', 'position'];
-      const isReadOnly = (currentValType === 'Users' && coreUserKeys.includes(key)) ? 'readonly bg-light text-muted' : '';
+      const isReadOnly = currentValType === 'Users' && coreUserKeys.includes(key) &&
+        !(index === -1 && key === 'userId');
+      const readOnlyAttrs = isReadOnly ? 'readonly bg-light text-muted' : '';
+      const userIdAttrs = currentValType === 'Users' && key === 'userId'
+        ? `maxlength="4" inputmode="numeric" pattern="[0-9]{4}" ${index === -1 ? 'placeholder="Enter 4-digit ID"' : ''}`
+        : '';
       
       formHtml += `
         <div class="mb-3">
           <label class="form-label fw-bold">${label}</label>
-          <input type="text" id="val_input_${key}" class="form-control" value="${val}" ${isReadOnly}>
+          <input type="text" id="val_input_${key}" class="form-control" value="${_escValHtml(val)}" ${readOnlyAttrs} ${userIdAttrs}>
         </div>`;
     }
   });
@@ -396,6 +522,8 @@ window.saveValItem = function() {
     const item = currentValData[idx];
     if (currentValType === 'SystemConfig') {
       oldIdentifier = item.feature; 
+    } else if (currentValType === 'Currencies') {
+      oldIdentifier = item.id;
     } else {
       oldIdentifier = (currentValType === 'Users') ? item.userId : (item.name || item);
     }
@@ -404,12 +532,35 @@ window.saveValItem = function() {
   const newData = {};
   config.keys.forEach(key => {
     const input = document.getElementById('val_input_' + key);
-    if (input) newData[key] = input.value.trim();
+    if (input) {
+      // Handle toggle switch (checkbox) for active field
+      if (input.type === 'checkbox') {
+        newData[key] = input.checked ? 1 : 0;
+      } else {
+        newData[key] = input.value.trim();
+      }
+    }
   });
 
   if (currentValType === 'SystemConfig') {
     const isTruthy = newData.status === "1" || String(newData.status).toUpperCase() === "TRUE";
     newData.status = isTruthy ? 1 : 0; 
+  }
+
+  if (currentValType === 'Users' && idx === '-1') {
+    if (!/^\d{4}$/.test(newData.userId || '')) {
+      alert('User ID must be exactly 4 digits.');
+      return;
+    }
+    if (!/^\d{4}$/.test(newData.pin || '')) {
+      alert('PIN must be exactly 4 digits for a new user.');
+      return;
+    }
+  }
+
+  if (currentValType === 'Currencies' && !newData.name) {
+    alert(i18n('msg_currency_name_required', 'Currency name is required.'));
+    return;
   }
 
   btn.innerText = i18n('loading');
@@ -420,32 +571,82 @@ window.saveValItem = function() {
         key: oldIdentifier,
         value: newData.status
       })
-    : new Promise(function(resolve, reject) {
-        google.script.run
-          .withSuccessHandler(resolve)
-          .withFailureHandler(reject)
-          .updateValidationItem(currentValType, oldIdentifier, newData);
-      });
+    : currentValType === 'Currencies'
+      ? (idx === '-1'
+          ? RECON_API.createCurrency(newData)
+          : RECON_API.updateCurrency(oldIdentifier, newData))
+      : RECON_API._request('/legacy/updateValidationItem', 'POST', {
+          args: [currentValType, oldIdentifier, newData]
+        });
 
   saveConfig
     .then(function(res) {
-      const saved = currentValType === 'SystemConfig'
+      console.log('[saveValItem] API response:', res);
+      const apiRes = res.data || res;
+      const saved = (currentValType === 'SystemConfig' || currentValType === 'Currencies')
         ? !!(res && res.status === 'success')
-        : !!(res && res.success);
+        : !!(apiRes && apiRes.success);
+      console.log('[saveValItem] apiRes:', apiRes, 'saved:', saved);
       btn.innerText = i18n('btn_save');
       btn.disabled = false;
       if (saved) {
         bootstrap.Modal.getInstance(document.getElementById('valModal')).hide();
+        if (currentValType === 'Currencies') _syncValidationCacheAfterCurrencyChange();
         window.initValidationModule(currentValType); 
       } else {
-        alert(i18n('msg_error') + ": " + ((res && res.message) || 'Save failed'));
+        alert(i18n('msg_error') + ": " + ((res && res.message) || (apiRes && apiRes.message) || 'Save failed'));
       }
     })
     .catch(function(err) {
+      console.error('[saveValItem] Error:', err);
       btn.innerText = i18n('btn_save');
       btn.disabled = false;
       alert(i18n('msg_error') + ": " + String(err && err.message ? err.message : err));
     });
+};
+
+window.deleteValItem = async function(index) {
+  if (currentValType !== 'Currencies') return;
+  const item = currentValData[index];
+  if (!item || !item.id) return;
+
+  const label = item.code ? `${item.name} (${item.code})` : item.name;
+  let confirmed = false;
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    const result = await window.Swal.fire({
+      icon: 'warning',
+      title: i18n('confirm_delete_currency_title', 'Delete Currency?'),
+      text: i18n('confirm_delete_currency_text', `Delete "${label}"? If it is already used in existing quotes, purchase orders, or limits, it will be marked as Inactive instead.`),
+      showCancelButton: true,
+      confirmButtonColor: '#dc3545',
+      confirmButtonText: i18n('btn_delete', 'Delete'),
+      cancelButtonText: i18n('btn_cancel', 'Cancel')
+    });
+    confirmed = !!result.isConfirmed;
+  } else {
+    confirmed = confirm(`Delete "${label}"? If it is already used in existing records, it will be marked as Inactive instead.`);
+  }
+  if (!confirmed) return;
+
+  try {
+    const res = await RECON_API.deleteCurrency(item.id);
+    if (!res || res.status !== 'success') {
+      throw new Error((res && res.message) || 'Delete failed');
+    }
+    _syncValidationCacheAfterCurrencyChange();
+    window.initValidationModule('Currencies');
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      window.Swal.fire({
+        icon: res.action === 'deactivated' ? 'info' : 'success',
+        title: res.action === 'deactivated' ? i18n('msg_currency_deactivated', 'Marked Inactive') : i18n('msg_success', 'Success'),
+        text: res.message || (res.action === 'deactivated' ? 'Currency is in use and was marked Inactive.' : 'Currency deleted.')
+      });
+    } else if (res.action === 'deactivated' && res.message) {
+      alert(res.message);
+    }
+  } catch (err) {
+    alert(i18n('msg_error') + ': ' + String(err && err.message ? err.message : err));
+  }
 };
 
 window.forceConfigRefresh = function() {
@@ -464,22 +665,6 @@ window.forceConfigRefresh = function() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Syncing...';
 
-  google.script.run
-    .withSuccessHandler(function(allData) {
-      window.globalConfig = window.globalConfig || {};
-      window.globalConfig.systemConfig = allData.systemConfig;
-      refreshValTable();
-      resetButton();
-    })
-    .withFailureHandler(function(err) {
-      console.error("Admin data refresh failed:", err);
-      resetButton();
-      const message = err && err.message ? err.message : String(err || 'Unable to load users');
-      const tbody = document.getElementById('valTableBody');
-      if (tbody) {
-        const config = valConfig[currentValType];
-        tbody.innerHTML = `<tr><td colspan="${config ? config.cols.length + 1 : 1}" class="text-center text-danger">${i18n('msg_error')}: ${message}</td></tr>`;
-      }
-    })
-    .getAdminData();
+  Promise.resolve(refreshValTable()).finally(resetButton);
 };
+

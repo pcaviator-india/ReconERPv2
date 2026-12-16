@@ -166,46 +166,25 @@ savePinChange: function () {
           console.warn("savePinSpinner not found.");
       }
 
-    google.script.run
-
-        .withSuccessHandler((result) => {
-
-            spinner.classList.add("d-none");
-
-            if (!result.success) {
-
-                saveBtn.disabled = false;
-                this.showError(result.message);
-
-                return;
-            }
-
-            alert("PIN changed successfully.\n\nPlease log in again using your new PIN.");
-
-            this.closeModal();
-
-            window.reconLogout();
-
-        })
-
-        .withFailureHandler((err) => {
-
-            if (spinner) {
-                spinner.classList.add("d-none");
-            }    
+    (async function () {
+      try {
+        const result = await RECON_API.changePin(currentPin, newPin);
+        spinner.classList.add("d-none");
+        if (!result.success) {
             saveBtn.disabled = false;
-
-            console.error(err);
-
-            this.showError("Unable to update your PIN. Please try again.");
-
-        })
-
-        .updateUserPin(
-            userData.email,
-            currentPin,
-            newPin
-        );
+            this.showError(result.message);
+            return;
+        }
+        alert("PIN changed successfully.\\n\\nPlease log in again using your new PIN.");
+        this.closeModal();
+        window.reconLogout();
+      } catch (err) {
+        spinner.classList.add("d-none");
+        saveBtn.disabled = false;
+        console.error(err);
+        this.showError("Unable to update your PIN. Please try again.");
+      }
+    })();;
 
 },
 

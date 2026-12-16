@@ -12,7 +12,29 @@
   let isLoading = false;
   let searchTimer = null;
 
+  function canEditProducts() {
+    const role = String(window.userRole || window.currentUser?.role || '').trim().toLowerCase();
+    if (role === 'admin' || role === 'administrator' || role.includes('admin')) return true;
+
+    const permission = window.userPerms?.products?.can_edit;
+    return permission === true || permission === 1 || permission === '1';
+  }
+
+  function syncProductEditControls() {
+    const canEdit = canEditProducts();
+    document.querySelectorAll('[data-product-edit-control]').forEach(control => {
+      control.hidden = !canEdit;
+    });
+  }
+
+  function requireProductEditPermission() {
+    if (canEditProducts()) return true;
+    alert('You do not have permission to edit products.');
+    return false;
+  }
+
   window.initProductsModule = async function () {
+    syncProductEditControls();
     window.showStatus && window.showStatus('Loading inventory...');
     await loadProducts();
   };
@@ -226,7 +248,7 @@
     if (!tbody) return;
 
     if (paginated.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="11" class="text-center text-muted py-5">
+      tbody.innerHTML = `<tr><td colspan="${canEditProducts() ? 11 : 10}" class="text-center text-muted py-5">
         <i class="bi bi-inbox fs-2 d-block mb-2"></i>No products found.
       </td></tr>`;
     } else {
@@ -245,11 +267,11 @@
           <td data-label="Stock" class="text-center fw-bold ${item.stock <= 0 ? 'text-danger' : 'text-success'}">${item.stock}</td>
           <td data-label="Cost" class="text-end"><small>${formatCost(item.costo_clp)}</small></td>
           <td data-label="Supplier"><small>${esc(item.proveedor)}</small></td>
-          <td data-label="Actions" class="text-end admin-only">
+          ${canEditProducts() ? `<td data-label="Actions" class="text-end">
             <button class="btn btn-sm btn-outline-primary" onclick="window.editProduct('${esc(item.geo)}')">
               <i class="bi bi-pencil"></i>
             </button>
-          </td>
+          </td>` : ''}
         </tr>`).join('');
     }
 
@@ -350,6 +372,7 @@
 
   // ── Edit product modal ────────────────────────────────────────
   window.editProduct = function (geo) {
+    if (!requireProductEditPermission()) return;
     const item = (window.fullInventory || []).find(i => i.geo === geo);
     if (!item) return;
 
@@ -376,6 +399,7 @@
 
   // ── Add new product ───────────────────────────────────────────
   window.openAddProductModal = function () {
+    if (!requireProductEditPermission()) return;
     populateModalDropdowns();
     const form = document.getElementById('productForm');
     if (form) form.reset();
@@ -386,6 +410,7 @@
 
   // ── Save (add / update) product via REST API ──────────────────
   window.saveProduct = async function () {
+    if (!requireProductEditPermission()) return;
     const get = id => document.getElementById(id)?.value?.trim() || '';
 
     const payload = {
@@ -415,22 +440,38 @@
 
     try {
       // Use paste-import endpoint to upsert a single product
-      await RECON_API._request('/sheets/paste-import', 'POST', {
-        table: 'master',
-        rows: [[
-          payload.geo, payload.pn, payload.name, payload.description, payload.description_es,
-          payload.category_name, payload.sub_category_name, payload.brand_name,
-          payload.supplier_name, payload.unit, payload.cost, payload.min_qty, payload.max_qty,
-          1, 1   // ETA placeholder, is_active
-        ]],
+      const cleanCell = (v) => (v == null ? '' : String(v).replace(/[\t\r\n]+/g, ' ').trim());
+      const rowCells = [
+        payload.geo,
+        payload.pn,
+        payload.name || payload.description_es,
+        payload.description,
+        payload.description_es,
+        payload.category_name,
+        payload.sub_category_name,
+        payload.brand_name,
+        payload.supplier_name,
+        payload.unit,
+        payload.cost != null ? payload.cost : 0,
+        payload.min_qty != null ? payload.min_qty : 0,
+        payload.max_qty != null ? payload.max_qty : 0,
+        '', // eta
+        1   // is_active
+      ].map(cleanCell);
+
+      const res = await RECON_API._request('/sheets/paste-import', 'POST', {
+        sheet: 'master',
+        text: rowCells.join('\t'),
         columnMap: {
           0: 'geo', 1: 'pn', 2: 'name', 3: 'description', 4: 'description_es',
           5: 'category', 6: 'sub_category', 7: 'brand', 8: 'supplier', 9: 'unit',
           10: 'cost', 11: 'min_qty', 12: 'max_qty', 13: 'eta', 14: 'is_active'
         },
-        hasHeaderRow: false,
-        createRefs: true
+        hasHeaderRow: false
       });
+      if (res && res.data && Array.isArray(res.data.errors) && res.data.errors.length) {
+        throw new Error(res.data.errors[0].message || 'Import error');
+      }
 
       const modal = bootstrap.Modal.getInstance(document.getElementById('productModal'));
       if (modal) modal.hide();

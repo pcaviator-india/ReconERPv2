@@ -3,15 +3,18 @@ main = "src/worker.js"
 compatibility_date = "2025-09-01"
 compatibility_flags = ["nodejs_compat", "enable_nodejs_http_modules", "enable_nodejs_http_server_modules"]
 
+[alias]
+pdfkit = "./node_modules/pdfkit/js/pdfkit.browser.js"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "recon-erp"
 database_id = "1a7d3b6c-1808-4c81-baae-f5c06dc414c0"
 
 [vars]
+# Set with `wrangler secret put JWT_SIGNING_SECRET`.
 API_BASE_URL = "https://recon-erp-api.reconerp.workers.dev"
 JWT_EXPIRES_IN = "7d"
-JWT_SECRET = "recon-drilling-jwt-secret-token1"
 
 [[r2_buckets]]
 binding = "RECON_STORAGE"

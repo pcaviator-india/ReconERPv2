@@ -1,8 +1,7 @@
--- RECON ERP D1 Schema (SQLite-compatible)
+﻿-- RECON ERP D1 Schema (SQLite-compatible)
 -- Aligned with API routes in src/routes/
 -- Run on Cloudflare: wrangler d1 execute recon-erp --file=./schema.sql
 -- Run locally: automatically applied via scripts/seed.js
-
 -- System configuration (replaces Config sheet)
 CREATE TABLE IF NOT EXISTS config (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -11,13 +10,11 @@ CREATE TABLE IF NOT EXISTS config (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS requisition_sequences (
   sequence_key TEXT PRIMARY KEY,
   last_number INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Roles
 CREATE TABLE IF NOT EXISTS roles (
   id TEXT PRIMARY KEY,
@@ -27,7 +24,6 @@ CREATE TABLE IF NOT EXISTS roles (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Role Permissions
 CREATE TABLE IF NOT EXISTS role_permissions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,9 +37,7 @@ CREATE TABLE IF NOT EXISTS role_permissions (
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(role_id, module_key)
 );
-
 CREATE INDEX IF NOT EXISTS idx_role_permissions_role ON role_permissions(role_id);
-
 -- Users (4-digit user_id + bcrypt-hashed 4-digit PIN)
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,10 +51,11 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT DEFAULT 'operator',
   sign_link TEXT,
   is_active INTEGER DEFAULT 1,
+  last_seen TEXT,
+  is_online INTEGER DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Password reset tokens (email link flow)
 CREATE TABLE IF NOT EXISTS password_resets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,14 +65,11 @@ CREATE TABLE IF NOT EXISTS password_resets (
   used INTEGER DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token);
 CREATE INDEX IF NOT EXISTS idx_password_resets_email ON password_resets(email);
-
 -- ============================================================
 -- INTRA SITE TRANSFER MODULE
 -- ============================================================
-
 -- Site transfer header (one row per guia/despatch)
 CREATE TABLE IF NOT EXISTS site_transfers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,13 +89,11 @@ CREATE TABLE IF NOT EXISTS site_transfers (
   received_by TEXT REFERENCES users(user_id),
   notes TEXT
 );
-
 CREATE INDEX IF NOT EXISTS idx_site_transfers_no ON site_transfers(transfer_no);
 CREATE INDEX IF NOT EXISTS idx_site_transfers_from ON site_transfers(from_site_id);
 CREATE INDEX IF NOT EXISTS idx_site_transfers_to ON site_transfers(to_site_id);
 CREATE INDEX IF NOT EXISTS idx_site_transfers_status ON site_transfers(status);
 CREATE INDEX IF NOT EXISTS idx_site_transfers_despatch ON site_transfers(despatch_no);
-
 -- Site transfer line items
 CREATE TABLE IF NOT EXISTS site_transfer_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,13 +104,11 @@ CREATE TABLE IF NOT EXISTS site_transfer_items (
   quantity_received INTEGER DEFAULT 0,         -- qty received at destination
   quantity_discrepancy INTEGER DEFAULT 0,      -- sent - received (recorded at receive)
   unit_cost REAL DEFAULT 0,
-  notes TEXT,
+  notes TEXT,  
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_site_transfer_items_transfer ON site_transfer_items(transfer_id);
 CREATE INDEX IF NOT EXISTS idx_site_transfer_items_item ON site_transfer_items(item_id);
-
 -- Sites
 CREATE TABLE IF NOT EXISTS sites (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,13 +116,13 @@ CREATE TABLE IF NOT EXISTS sites (
   name TEXT NOT NULL,
   code TEXT,
   email TEXT,
+  suffix TEXT,
   address TEXT,
   latitude REAL,
   longitude REAL,
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Categories
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,7 +130,6 @@ CREATE TABLE IF NOT EXISTS categories (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Brands (marcas)
 CREATE TABLE IF NOT EXISTS brands (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,7 +137,6 @@ CREATE TABLE IF NOT EXISTS brands (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Suppliers (proveedores)
 CREATE TABLE IF NOT EXISTS suppliers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,7 +147,6 @@ CREATE TABLE IF NOT EXISTS suppliers (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Sub categories
 CREATE TABLE IF NOT EXISTS sub_categories (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -170,7 +155,6 @@ CREATE TABLE IF NOT EXISTS sub_categories (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Currencies
 CREATE TABLE IF NOT EXISTS currencies (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,7 +164,6 @@ CREATE TABLE IF NOT EXISTS currencies (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Sub areas (groups of emails used for notifications)
 CREATE TABLE IF NOT EXISTS sub_areas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,7 +174,6 @@ CREATE TABLE IF NOT EXISTS sub_areas (
   active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- People (replaces the "People" sheet: RD-xxx id, name, department, active,
 -- sector, notes, rut, biometric template, email). This is a DIFFERENT entity
 -- from `users` (which holds login credentials).
@@ -201,17 +183,15 @@ CREATE TABLE IF NOT EXISTS people (
   department TEXT,
   active INTEGER DEFAULT 1,
   sector TEXT,
-  notes TEXT,
+  notes TEXT,  
   rut TEXT,
   biometric_template TEXT,
   email TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_people_rut ON people(rut);
 CREATE INDEX IF NOT EXISTS idx_people_email ON people(email);
-
 -- Movement_Val (replaces the "Movement_Val" sheet): the master list of
 -- sectors / machinery / generators / vehicles used to validate movements.
 CREATE TABLE IF NOT EXISTS movement_val (
@@ -222,7 +202,6 @@ CREATE TABLE IF NOT EXISTS movement_val (
   vehiculos TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Fuel Tanks / Mochilas (Multi-container per site)
 CREATE TABLE IF NOT EXISTS fuel_tanks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -235,9 +214,7 @@ CREATE TABLE IF NOT EXISTS fuel_tanks (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_fuel_tanks_site ON fuel_tanks(site);
-
 -- Fuel purchases (replaces the "CompraCombustible" sheet). Kept separate
 -- from `fuel_entries` (the "ControlCombustible" consumption sheet) so the
 -- balance calculation stays faithful to the GAS original.
@@ -252,7 +229,6 @@ CREATE TABLE IF NOT EXISTS fuel_purchases (
   user_name TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Macro history log (replaces the "MacroHistoryLog" sheet): audit trail of
 -- bulk-PO compilations.
 CREATE TABLE IF NOT EXISTS macro_history_log (
@@ -264,7 +240,6 @@ CREATE TABLE IF NOT EXISTS macro_history_log (
   file_id TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Products / Master inventory
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -286,12 +261,10 @@ CREATE TABLE IF NOT EXISTS products (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_products_geo ON products(geo);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand_id);
 CREATE INDEX IF NOT EXISTS idx_products_supplier ON products(supplier_id);
-
 
 -- Stock levels per site (replaces Stock sheet)
 CREATE TABLE IF NOT EXISTS stock (
@@ -311,9 +284,7 @@ CREATE TABLE IF NOT EXISTS stock (
   updated_by TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_stock_item_site ON stock(item_id, site_id);
-
 -- Inventory movements (replaces Inv_Movement sheet)
 CREATE TABLE IF NOT EXISTS inventory_movements (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -335,15 +306,13 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
   vehiculo TEXT,
   condition TEXT,
   comments TEXT,
-  notes TEXT,
+  notes TEXT,  
   site TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
-CREATE INDEX IF NOT EXISTS idx_inventory_movements_movement_id ON inventory_movements(movement_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_movements_movement_id ON inventory_movements(movement_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_movements_type ON inventory_movements(type);
 CREATE INDEX IF NOT EXISTS idx_inventory_movements_requisition ON inventory_movements(requisition_id);
-
 -- Stock ledger (append-only audit of stock changes)
 CREATE TABLE IF NOT EXISTS stock_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -358,10 +327,8 @@ CREATE TABLE IF NOT EXISTS stock_ledger (
   user_name TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_stock_ledger_item ON stock_ledger(item_id);
 CREATE INDEX IF NOT EXISTS idx_stock_ledger_ref ON stock_ledger(reference_id, reference_type);
-
 -- Item status (replaces ItemStatus sheet)
 CREATE TABLE IF NOT EXISTS item_status (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -373,9 +340,7 @@ CREATE TABLE IF NOT EXISTS item_status (
   condition TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_item_status_geo ON item_status(geo);
-
 -- Requisitions (replaces Ordenes)
 CREATE TABLE IF NOT EXISTS requisitions (
   id TEXT PRIMARY KEY,
@@ -383,15 +348,14 @@ CREATE TABLE IF NOT EXISTS requisitions (
   site_id INTEGER REFERENCES sites(id),
   requested_by TEXT,
   priority TEXT DEFAULT 'normal',
-  notes TEXT,
+  notes TEXT,  
+  emails TEXT,           -- comma-separated related emails (recipients for notifications)
   status TEXT DEFAULT 'pending',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_requisitions_no ON requisitions(requisition_no);
 CREATE INDEX IF NOT EXISTS idx_requisitions_status ON requisitions(status);
-
 -- Requisition line items
 CREATE TABLE IF NOT EXISTS requisition_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -400,11 +364,10 @@ CREATE TABLE IF NOT EXISTS requisition_items (
   quantity_requested INTEGER DEFAULT 0,
   original_quantity INTEGER DEFAULT 0,
   quantity_issued INTEGER DEFAULT 0,
-  notes TEXT,
+  notes TEXT,  
   status TEXT DEFAULT 'pending',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 
 -- Quotes (replaces Quote sheet)
 CREATE TABLE IF NOT EXISTS quotes (
@@ -413,7 +376,9 @@ CREATE TABLE IF NOT EXISTS quotes (
   requisition_id TEXT REFERENCES requisitions(id),
   supplier_id INTEGER REFERENCES suppliers(id),
   created_by TEXT,
-  notes TEXT,
+  notes TEXT,  
+  quote_note TEXT,
+  emails TEXT,           -- comma-separated related emails (recipients for notifications)
   status TEXT DEFAULT 'pending',
   currency TEXT DEFAULT 'CLP',
   subtotal REAL DEFAULT 0,
@@ -425,10 +390,8 @@ CREATE TABLE IF NOT EXISTS quotes (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_quotes_no ON quotes(quote_no);
 CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotes(status);
-
 -- Quote items
 CREATE TABLE IF NOT EXISTS quote_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -447,10 +410,8 @@ CREATE TABLE IF NOT EXISTS quote_items (
   status TEXT DEFAULT 'Pending',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_quote_items_quote ON quote_items(quote_id);
 CREATE INDEX IF NOT EXISTS idx_requisition_items_req_geo ON requisition_items(requisition_id, geo);
-
 -- Bundles (group of GEOs issued together)
 CREATE TABLE IF NOT EXISTS bundles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -459,7 +420,6 @@ CREATE TABLE IF NOT EXISTS bundles (
   is_active INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS bundle_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bundle_id INTEGER REFERENCES bundles(id) ON DELETE CASCADE,
@@ -467,7 +427,6 @@ CREATE TABLE IF NOT EXISTS bundle_items (
   qty INTEGER DEFAULT 1,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Min/Max stock levels
 CREATE TABLE IF NOT EXISTS min_max (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -478,7 +437,6 @@ CREATE TABLE IF NOT EXISTS min_max (
   last_updated TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_by TEXT
 );
-
 -- HSE Signatures
 CREATE TABLE IF NOT EXISTS hse_signatures (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -491,7 +449,6 @@ CREATE TABLE IF NOT EXISTS hse_signatures (
   status TEXT DEFAULT 'PENDING',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Stock counts
 CREATE TABLE IF NOT EXISTS stock_counts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -502,7 +459,6 @@ CREATE TABLE IF NOT EXISTS stock_counts (
   location TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS stock_count_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   count_id TEXT,
@@ -514,9 +470,7 @@ CREATE TABLE IF NOT EXISTS stock_count_items (
   quantity INTEGER,
   count_date TEXT
 );
-
 CREATE INDEX IF NOT EXISTS idx_stock_count_items_count ON stock_count_items(count_id);
-
 -- Item location map
 CREATE TABLE IF NOT EXISTS item_location_map (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -528,7 +482,6 @@ CREATE TABLE IF NOT EXISTS item_location_map (
   side_code TEXT,
   shelf_level TEXT
 );
-
 -- Control Combustible / Fuel
 -- Column order mirrors the GAS "ControlCombustible" sheet:
 --   Date, Proyecto, TipoActivo, ID/Patente, Litros, KM, Nombre, User
@@ -548,7 +501,6 @@ CREATE TABLE IF NOT EXISTS fuel_entries (
   cost REAL DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Labels (replaces the "Labels" sheet)
 --   TemplateID, TemplateName, ElementsJSON, UpdatedAt, CanvasWidth, CanvasHeight
 CREATE TABLE IF NOT EXISTS labels (
@@ -560,7 +512,6 @@ CREATE TABLE IF NOT EXISTS labels (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Background jobs (replaces CacheService)
 CREATE TABLE IF NOT EXISTS background_jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -578,9 +529,7 @@ CREATE TABLE IF NOT EXISTS background_jobs (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_background_jobs_job_id ON background_jobs(job_id);
-
 -- Files metadata (R2 stores the actual bytes)
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
@@ -592,7 +541,6 @@ CREATE TABLE IF NOT EXISTS files (
   uploaded_by TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Audit log
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -604,9 +552,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   user_id INTEGER,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE INDEX IF NOT EXISTS idx_requisition_items_req ON requisition_items(requisition_id);
-
 
 -- Rack Config (replaces RackConfig sheet)
 CREATE TABLE IF NOT EXISTS rack_config (
@@ -618,7 +564,6 @@ CREATE TABLE IF NOT EXISTS rack_config (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(location_id, rack_id)
 );
-
 -- Quote change logs (replaces QuoteLog sheet)
 CREATE TABLE IF NOT EXISTS quote_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -631,7 +576,6 @@ CREATE TABLE IF NOT EXISTS quote_logs (
   pdf_regenerated INTEGER DEFAULT 0,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Invoice Import logs (replaces Invoice_Import_Log sheet)
 CREATE TABLE IF NOT EXISTS invoice_import_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -646,7 +590,6 @@ CREATE TABLE IF NOT EXISTS invoice_import_logs (
   imported_by TEXT,
   timestamp TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Supplier Item Aliases (replaces Supplier_Item_Alias sheet)
 CREATE TABLE IF NOT EXISTS supplier_item_aliases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -658,7 +601,6 @@ CREATE TABLE IF NOT EXISTS supplier_item_aliases (
   usage_count INTEGER DEFAULT 1,
   last_used TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Compras historical purchasing records (replaces Compras sheet)
 CREATE TABLE IF NOT EXISTS compras (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -682,7 +624,6 @@ CREATE TABLE IF NOT EXISTS compras (
   approved_by TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- Operational Sphere Drilling Rigs & Personnel (replaces Op_* sheets)
 CREATE TABLE IF NOT EXISTS op_rigs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -695,7 +636,6 @@ CREATE TABLE IF NOT EXISTS op_rigs (
   last_report TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS op_personnel (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   rig_id TEXT,
@@ -703,7 +643,6 @@ CREATE TABLE IF NOT EXISTS op_personnel (
   role TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS op_operations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   rig_id TEXT,
@@ -711,7 +650,6 @@ CREATE TABLE IF NOT EXISTS op_operations (
   description TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 CREATE TABLE IF NOT EXISTS op_safety_cameras (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   rig_id TEXT,
@@ -723,11 +661,9 @@ CREATE TABLE IF NOT EXISTS op_safety_cameras (
   cam3_status TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-
 -- ============================================================
 -- VEHICLE TRACKING MODULE
 -- ============================================================
-
 -- Vehicle master catalog
 CREATE TABLE IF NOT EXISTS vehicles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -741,7 +677,6 @@ CREATE TABLE IF NOT EXISTS vehicles (
 );
 CREATE INDEX IF NOT EXISTS idx_vehicles_number ON vehicles(vehicle_number);
 CREATE INDEX IF NOT EXISTS idx_vehicles_active ON vehicles(is_active);
-
 -- Voyage header (one row per trip)
 CREATE TABLE IF NOT EXISTS voyages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -764,7 +699,6 @@ CREATE INDEX IF NOT EXISTS idx_voyages_number ON voyages(voyage_number);
 CREATE INDEX IF NOT EXISTS idx_voyages_driver ON voyages(driver_id);
 CREATE INDEX IF NOT EXISTS idx_voyages_status ON voyages(status);
 CREATE INDEX IF NOT EXISTS idx_voyages_created ON voyages(created_at);
-
 -- Voyage expenses (fuel, food, tag/toll, other)
 CREATE TABLE IF NOT EXISTS voyage_expenses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -776,7 +710,6 @@ CREATE TABLE IF NOT EXISTS voyage_expenses (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_voyage_expenses_voyage ON voyage_expenses(voyage_id);
-
 -- GPS breadcrumb points captured during voyage
 CREATE TABLE IF NOT EXISTS voyage_gps_points (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -789,7 +722,6 @@ CREATE TABLE IF NOT EXISTS voyage_gps_points (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_voyage_gps_voyage ON voyage_gps_points(voyage_id, timestamp);
-
 -- Wake lock / session log (audit when tracking was active)
 CREATE TABLE IF NOT EXISTS voyage_tracking_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -800,4 +732,198 @@ CREATE TABLE IF NOT EXISTS voyage_tracking_sessions (
   started_at TEXT,
   ended_at TEXT
 );
+-- ============================================================
+-- FEATURE 1: IN-APP NOTIFICATIONS
+-- ============================================================
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  title TEXT NOT NULL,
+  body TEXT,
+  type TEXT DEFAULT 'info',
+  category TEXT DEFAULT 'general',
+  related_type TEXT,
+  related_id TEXT,
+  is_read INTEGER DEFAULT 0,
+  read_at TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  expires_at TEXT
+);
+-- ============================================================
+-- FEATURE 2: CHAT SYSTEM (1-to-1 + Groups, polling-based)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS conversations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_type TEXT NOT NULL DEFAULT 'direct',
+  name TEXT,
+  group_id INTEGER REFERENCES chat_groups(id),
+  is_group INTEGER DEFAULT 0,
+  created_by TEXT NOT NULL REFERENCES users(user_id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at);
+CREATE INDEX IF NOT EXISTS idx_conversations_group ON conversations(group_id);
+CREATE TABLE IF NOT EXISTS chat_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT,
+  photo_url TEXT,
+  created_by TEXT NOT NULL REFERENCES users(user_id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_chat_groups_created_by ON chat_groups(created_by);
+CREATE TABLE IF NOT EXISTS chat_group_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  role TEXT DEFAULT 'member',  -- admin, member
+  joined_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_group_members_group ON chat_group_members(group_id);
+CREATE INDEX IF NOT EXISTS idx_chat_group_members_user ON chat_group_members(user_id);
+CREATE TABLE IF NOT EXISTS conversation_participants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  joined_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  last_read_at TEXT,
+  is_muted INTEGER DEFAULT 0,
+  is_pinned INTEGER DEFAULT 0,
+  left_at TEXT,
+  UNIQUE(conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_conv_participants_pinned ON conversation_participants(user_id, is_pinned);
+CREATE INDEX IF NOT EXISTS idx_conv_participants_left ON conversation_participants(left_at);
+-- ============================================================
+-- FEATURE 3: PURCHASE ORDER MODULE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id TEXT PRIMARY KEY,
+  po_no TEXT UNIQUE NOT NULL,
+  supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  site_id INTEGER REFERENCES sites(id),
+  created_by TEXT NOT NULL REFERENCES users(user_id),
+  status TEXT DEFAULT 'draft',
+  subtotal REAL DEFAULT 0,
+  iva REAL DEFAULT 0,
+  total REAL DEFAULT 0,
+  currency TEXT DEFAULT 'CLP',
+  pdf_url TEXT,
+  notes TEXT,  
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_po_no ON purchase_orders(po_no);
+CREATE INDEX IF NOT EXISTS idx_po_supplier ON purchase_orders(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders(status);
+CREATE TABLE IF NOT EXISTS po_quotes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_id TEXT NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  quote_id TEXT NOT NULL REFERENCES quotes(id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_po_quotes_po ON po_quotes(po_id);
+CREATE INDEX IF NOT EXISTS idx_po_quotes_quote ON po_quotes(quote_id);
+-- ============================================================
+-- FEATURE 4: PURCHASE LIMITS + GM ROLE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS purchase_limits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  limit_type TEXT NOT NULL,
+  scope_type TEXT NOT NULL,
+  scope_id TEXT NOT NULL,
+  amount REAL NOT NULL,
+  currency TEXT DEFAULT 'CLP',
+  notify_role TEXT DEFAULT 'gm',
+  active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_limits_scope ON purchase_limits(scope_type, scope_id);
+CREATE TABLE IF NOT EXISTS purchase_limit_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  limit_id INTEGER NOT NULL REFERENCES purchase_limits(id) ON DELETE CASCADE,
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  spent_amount REAL DEFAULT 0,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_limit_usage_period ON purchase_limit_usage(limit_id, period_start);
+CREATE TABLE IF NOT EXISTS po_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  po_id TEXT NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  quote_item_id INTEGER REFERENCES quote_items(id),
+  product_id INTEGER REFERENCES products(id),
+  geo TEXT,
+  pn TEXT,
+  description_es TEXT,
+  quantity INTEGER DEFAULT 0,
+  unit_price REAL DEFAULT 0,
+  total_price REAL DEFAULT 0,
+  received_qty INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'pending',
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_po_items_po ON po_items(po_id);
+CREATE INDEX IF NOT EXISTS idx_conv_participants_user ON conversation_participants(user_id);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id TEXT NOT NULL REFERENCES users(user_id),
+  body TEXT,
+  message_type TEXT DEFAULT 'text',
+  file_url TEXT,
+  media_type TEXT,
+  file_size INTEGER,
+  replied_to INTEGER REFERENCES messages(id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  edited_at TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
+CREATE INDEX IF NOT EXISTS idx_messages_replied_to ON messages(replied_to);
+-- Message read receipts (per-user read status for blue ticks)
+CREATE TABLE IF NOT EXISTS message_read_receipts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  read_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(message_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_read_receipts_message ON message_read_receipts(message_id);
+CREATE INDEX IF NOT EXISTS idx_read_receipts_user ON message_read_receipts(user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read);
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  category TEXT NOT NULL,
+  in_app INTEGER DEFAULT 1,
+  email INTEGER DEFAULT 0,
+  UNIQUE(user_id, category)
+);
+-- Notification subscriptions per record (req / quote): user can subscribe/unsubscribe
+-- to individual requisitions/quotes to control which notifications they receive.
+CREATE TABLE IF NOT EXISTS notification_subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(user_id),
+  related_type TEXT NOT NULL,   -- 'requisition' | 'quote'
+  related_id TEXT NOT NULL,
+  subscribed INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(user_id, related_type, related_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notif_subscriptions_user ON notification_subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_notif_subscriptions_record ON notification_subscriptions(related_type, related_id);
 CREATE INDEX IF NOT EXISTS idx_voyage_tracking_voyage ON voyage_tracking_sessions(voyage_id);
+
+
+
+
+

@@ -5,6 +5,13 @@ const { v4: uuidv4 } = require('uuid');
 const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const path = require('path');
+const { nextRequisitionNumber } = require('../utils/requisition-number');
+const {
+  notifyQuoteEvent,
+  notifyRequisitionEvent,
+  autoSubscribeEmails,
+  parseEmails,
+} = require('../utils/notifications');
 let PDFDocument = null;
 try {
   PDFDocument = require('pdfkit');
@@ -13,43 +20,6 @@ try {
 }
 
 let graphTokenCache = { token: null, expiresAt: 0 };
-
-async function nextRequisitionNumber(db) {
-  await (await db.prepare(`
-    CREATE TABLE IF NOT EXISTS requisition_sequences (
-      sequence_key TEXT PRIMARY KEY,
-      last_number INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-  `)).run();
-  const existing = await (await db.prepare(
-    "SELECT last_number FROM requisition_sequences WHERE sequence_key = 'requisition_no'"
-  )).first();
-  if (!existing) {
-    const config = await (await db.prepare(
-      "SELECT value FROM config WHERE key = 'req_no_counter' LIMIT 1"
-    )).first();
-    const rows = await (await db.prepare('SELECT requisition_no FROM requisitions')).all();
-    const configured = Number.parseInt(config && config.value, 10);
-    const maxExisting = (rows.results || rows).reduce((max, row) => {
-      const match = String(row.requisition_no || '').match(/^REQ-(\d+)/i);
-      return match ? Math.max(max, Number.parseInt(match[1], 10)) : max;
-    }, 0);
-    const initial = Number.isFinite(configured) ? Math.max(configured, maxExisting) : maxExisting;
-    await (await db.prepare(`
-      INSERT OR IGNORE INTO requisition_sequences (sequence_key, last_number)
-      VALUES ('requisition_no', ?)
-    `)).bind(initial).run();
-  }
-  const result = await (await db.prepare(`
-    UPDATE requisition_sequences
-    SET last_number = last_number + 1, updated_at = CURRENT_TIMESTAMP
-    WHERE sequence_key = 'requisition_no'
-    RETURNING last_number
-  `)).first();
-  if (!result) throw new Error('Unable to allocate requisition number');
-  return `REQ-${String(result.last_number).padStart(6, '0')}`;
-}
 
 async function getGraphAccessToken() {
   if (graphTokenCache.token && Date.now() < graphTokenCache.expiresAt) return graphTokenCache.token;
@@ -79,25 +49,60 @@ async function getGraphAccessToken() {
   return data.access_token;
 }
 
-function buildReqItemsTable(items) {
+function escapeEmailHtml(val) {
+  return String(val == null ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function extractSupplierNotesText(item) {
+  if (!item) return '';
+  const parts = [];
+  if (Array.isArray(item.reqSupplierNotes)) {
+    item.reqSupplierNotes.forEach((n) => {
+      const note = String((n && n.notes) || '').trim();
+      if (!note) return;
+      const ref = String((n && n.ref) || '').trim();
+      parts.push(ref ? `${ref}: ${note}` : note);
+    });
+  }
+  if (!parts.length && item.supplierNotes != null) {
+    const single = String(item.supplierNotes).trim();
+    if (single) parts.push(single);
+  }
+  return parts.join(' | ');
+}
+
+function buildReqItemsTable(items, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return '';
+  const supplierFacing = Boolean(opts && opts.supplierFacing);
+  const showSupplierNotesCol = supplierFacing
+    ? items.some((i) => extractSupplierNotesText(i) !== '')
+    : false;
+  const showNotesCol = !supplierFacing || showSupplierNotesCol;
+
   const rows = items.map(i => {
-    const geo = String(i.geo || i.product_geo || '').trim();
-    const pn = String(i.pn || i.product_pn || '').trim();
-    const desc = String(i.desc || i.es || i.description || i.en || '').trim();
+    const geo = escapeEmailHtml(String(i.geo || i.product_geo || '').trim());
+    const pn = escapeEmailHtml(String(i.pn || i.p || i.product_pn || '').trim());
+    const desc = escapeEmailHtml(String(i.es || i.req_desc || i.desc || i.description || i.en || '').trim());
     const qty = Number(i.qty || i.quantity || i.quantity_requested || i.cant || 0);
-    const notes = String(i.itemNotes || i.notes || '').trim();
+    const notesRaw = supplierFacing
+      ? extractSupplierNotesText(i)
+      : String(i.itemNotes || i.notes || '').trim();
+    const notesHtml = escapeEmailHtml(notesRaw).replace(/\r?\n/g, '<br>');
     // Item images: stored as JSON array string or comma-separated Drive URLs
     let imagesHtml = '';
     try {
       const imgs = Array.isArray(i.images) ? i.images : (typeof i.images === 'string' && i.images.trim() ? JSON.parse(i.images) : null);
       if (Array.isArray(imgs) && imgs.length) {
-        imagesHtml = imgs.map(u => `<img src="${String(u).trim()}" style="max-width:60px;max-height:60px;margin:2px;border:1px solid #ddd;" alt="item image">`).join('');
+        imagesHtml = imgs.map(u => `<img src="${escapeEmailHtml(String(u).trim())}" style="max-width:60px;max-height:60px;margin:2px;border:1px solid #ddd;" alt="item image">`).join('');
       }
     } catch (e) {
       // If images is a raw URL string, show it directly
       if (typeof i.images === 'string' && i.images.trim() && i.images.startsWith('http')) {
-        imagesHtml = `<img src="${i.images.trim()}" style="max-width:60px;max-height:60px;margin:2px;border:1px solid #ddd;" alt="item image">`;
+        imagesHtml = `<img src="${escapeEmailHtml(i.images.trim())}" style="max-width:60px;max-height:60px;margin:2px;border:1px solid #ddd;" alt="item image">`;
       }
     }
     return `<tr>
@@ -105,10 +110,11 @@ function buildReqItemsTable(items) {
       <td style="border:1px solid #ddd;padding:4px;">${pn}</td>
       <td style="border:1px solid #ddd;padding:4px;">${desc}</td>
       <td style="border:1px solid #ddd;padding:4px;text-align:center;">${qty}</td>
-      <td style="border:1px solid #ddd;padding:4px;">${notes}</td>
-      <td style="border:1px solid #ddd;padding:4px;text-align:center;">${imagesHtml || 'â€”'}</td>
+      ${showNotesCol ? `<td style="border:1px solid #ddd;padding:4px;">${notesHtml || '—'}</td>` : ''}
+      <td style="border:1px solid #ddd;padding:4px;text-align:center;">${imagesHtml || '—'}</td>
     </tr>`;
   }).join('');
+  const notesHeader = supplierFacing ? 'Notas / Notes (Proveedor)' : 'Notes';
   return `
     <table style="border-collapse:collapse;width:100%;font-family:Arial,sans-serif;font-size:12px;margin:12px 0;">
       <thead>
@@ -117,7 +123,7 @@ function buildReqItemsTable(items) {
           <th style="border:1px solid #ddd;padding:4px;text-align:left;">P/N</th>
           <th style="border:1px solid #ddd;padding:4px;text-align:left;">Description</th>
           <th style="border:1px solid #ddd;padding:4px;text-align:center;">Qty</th>
-          <th style="border:1px solid #ddd;padding:4px;text-align:left;">Notes</th>
+          ${showNotesCol ? `<th style="border:1px solid #ddd;padding:4px;text-align:left;">${notesHeader}</th>` : ''}
           <th style="border:1px solid #ddd;padding:4px;text-align:center;">Images</th>
         </tr>
       </thead>
@@ -125,7 +131,7 @@ function buildReqItemsTable(items) {
     </table>`;
 }
 
-async function sendRequirementEmail(shipment, orderId, authenticatedUser) {
+async function sendRequirementEmail(db, shipment, orderId, authenticatedUser) {
   const sender = String(authenticatedUser && authenticatedUser.email || '').trim().toLowerCase();
   if (!sender || !/@recondrilling\.com$/i.test(sender)) {
     return {
@@ -414,6 +420,9 @@ const IMPLEMENTED = {
              r.category AS req_category,
              s.name AS site_name,
              ri.id AS item_id, ri.quantity_requested, ri.original_quantity, ri.status AS item_status,
+             COALESCE(issue_totals.sent_qty, 0) AS sent_qty,
+             COALESCE(quote_qty_totals.despatched_qty, 0) AS despatched_qty,
+             COALESCE(quote_qty_totals.final_received_qty, 0) AS final_received_qty,
              ri.notes AS item_notes_legacy, ri.item_notes, ri.supplier_notes, ri.images,
              ri.geo AS ri_geo, ri.pn AS ri_pn, ri.description_es AS ri_desc_es,
              p_id.geo AS product_geo, p_id.pn AS product_pn,
@@ -428,6 +437,48 @@ const IMPLEMENTED = {
       LEFT JOIN products p_geo ON p_geo.geo = ri.geo
       LEFT JOIN categories c_id ON c_id.id = p_id.category_id
       LEFT JOIN categories c_geo ON c_geo.id = p_geo.category_id
+      LEFT JOIN (
+        SELECT requisition_id, geo, SUM(COALESCE(qty, quantity, 0)) AS sent_qty
+        FROM inventory_movements
+        WHERE UPPER(type) = 'ISSUE'
+        GROUP BY requisition_id, geo
+      ) issue_totals
+        ON issue_totals.requisition_id = r.id
+       AND issue_totals.geo = COALESCE(ri.geo, p_id.geo, p_geo.geo)
+      LEFT JOIN (
+        SELECT target_req.id AS requisition_id,
+               UPPER(TRIM(COALESCE(qi.geo, ''))) AS geo_key,
+               SUM(
+                 COALESCE(
+                   NULLIF(qi.despatched_qty, 0),
+                   CASE
+                     WHEN LOWER(TRIM(COALESCE(NULLIF(qi.status, ''), q.status, ''))) = 'despatched'
+                     THEN COALESCE(NULLIF(qi.received_qty, 0), NULLIF(qi.approved_qty, 0), qi.quantity, 0)
+                     ELSE COALESCE(NULLIF(qi.approved_qty, 0), qi.quantity, NULLIF(qi.received_qty, 0), 0)
+                   END
+                 )
+               ) AS despatched_qty,
+               SUM(
+                 CASE
+                   WHEN LOWER(TRIM(COALESCE(NULLIF(qi.status, ''), q.status, ''))) = 'final received'
+                   THEN COALESCE(NULLIF(qi.received_qty, 0), NULLIF(qi.approved_qty, 0), qi.quantity, 0)
+                   ELSE 0
+                 END
+               ) AS final_received_qty
+        FROM quote_items qi
+        JOIN quotes q ON q.id = qi.quote_id
+        JOIN requisitions target_req
+          ON q.requisition_id = target_req.id
+          OR q.requisition_id = target_req.requisition_no
+          OR TRIM(COALESCE(q.ref_id, '')) = target_req.requisition_no
+          OR (q.ref_id LIKE '%,%' AND ',' || REPLACE(q.ref_id, ' ', '') || ',' LIKE '%,' || target_req.requisition_no || ',%')
+        WHERE LOWER(TRIM(COALESCE(NULLIF(qi.status, ''), q.status, ''))) IN ('despatched', 'final received')
+          AND LOWER(TRIM(COALESCE(q.status, ''))) != 'deleted'
+          AND TRIM(COALESCE(qi.geo, '')) != ''
+        GROUP BY target_req.id, UPPER(TRIM(COALESCE(qi.geo, '')))
+      ) quote_qty_totals
+        ON quote_qty_totals.requisition_id = r.id
+       AND quote_qty_totals.geo_key = UPPER(TRIM(COALESCE(ri.geo, p_id.geo, p_geo.geo, '')))
       ORDER BY r.created_at DESC, ri.id ASC
     `);
 
@@ -476,6 +527,9 @@ const IMPLEMENTED = {
         faena: row.site || row.site_name || '',
         desc: row.ri_desc_es || row.description || row.product_name || '',
         cant: row.quantity_requested != null ? row.quantity_requested : 0,
+        sentQty: (Number(row.sent_qty) || 0) || (Number(row.despatched_qty) || 0),
+        despatchedQty: Number(row.despatched_qty) || 0,
+        finalReceivedQty: Number(row.final_received_qty) || 0,
         originalQty: row.original_quantity != null ? row.original_quantity : (row.quantity_requested != null ? row.quantity_requested : 0),
         estado,
         user: row.requested_by || '',
@@ -495,6 +549,11 @@ const IMPLEMENTED = {
         reqLastModifiedIso: validMod ? validMod.toISOString() : '',
         reqModCount: Number(row.mod_count) || 0
       });
+    });
+    out.sort((a, b) => {
+      const aTime = Date.parse(a.fechaIso) || 0;
+      const bTime = Date.parse(b.fechaIso) || 0;
+      return bTime - aTime;
     });
     return out;
   },
@@ -1387,15 +1446,140 @@ const IMPLEMENTED = {
     return results.slice(0, 10);
   },
 
-  // CÃ³digo.js.getAdminData â€” aggregate admin counts.
+  // CÃ³digo.js.getAdminData â€” full admin data for the Validation module.
   getAdminData: async (db) => {
-    const counts = {};
-    const tables = ['users', 'sites', 'products', 'requisitions', 'quotes', 'inventory_movements', 'fuel_entries'];
-    for (const t of tables) {
-      const r = await queryOne(db, `SELECT COUNT(*) AS c FROM ` + t);
-      counts[t] = Number(r && r.c) || 0;
-    }
-    return counts;
+    // Sites (active only) â€” used for site filter + user site dropdown
+    const siteRows = await queryAll(db, `
+      SELECT name, code, suffix, email, address, latitude, longitude, active
+      FROM sites
+      WHERE active = 1
+      ORDER BY name
+    `);
+    const sites = (siteRows || []).map((s) => ({
+      name: s.name || '',
+      code: s.code || '',
+      suffix: s.suffix || '',
+      email: s.email || '',
+      address: s.address || '',
+      latitude: s.latitude != null ? s.latitude : '',
+      longitude: s.longitude != null ? s.longitude : '',
+      active: s.active != null ? s.active : 1
+    }));
+
+    // Categories â€” used for SubCat parent dropdown
+    const catRows = await queryAll(db, `SELECT name FROM categories WHERE active = 1 ORDER BY name`);
+    const categories = (catRows || []).map((c) => ({ name: c.name, email: '' }));
+
+    // Sub categories with parent name
+    const subCatRows = await queryAll(db, `
+      SELECT sc.name AS name, c.name AS parent
+      FROM sub_categories sc
+      LEFT JOIN categories c ON sc.category_id = c.id
+      WHERE sc.active = 1
+      ORDER BY c.name, sc.name
+    `);
+    const subCats = (subCatRows || []).map((s) => ({ parent: s.parent || '', name: s.name }));
+
+    // Brands
+    const brandRows = await queryAll(db, `SELECT name FROM brands WHERE active = 1 ORDER BY name`);
+    const brands = (brandRows || []).map((b) => ({ name: b.name }));
+
+    // Suppliers
+    const suppRows = await queryAll(db, `SELECT name, email FROM suppliers WHERE active = 1 ORDER BY name`);
+    const suppliers = (suppRows || []).map((s) => ({ name: s.name, email: s.email || '' }));
+
+    // Currencies (all, including inactive, for Admin management)
+    const currencyRows = await queryAll(db, `SELECT id, name, code, symbol, active FROM currencies ORDER BY name`);
+    const currencies = (currencyRows || []).map((c) => ({
+      id: c.id,
+      name: c.name || '',
+      code: c.code || '',
+      symbol: c.symbol || '',
+      active: c.active != null ? c.active : 1
+    }));
+
+    // Users â€” all users for user management (PIN intentionally omitted)
+    const userRows = await queryAll(db, `
+      SELECT user_id, email, name, phone, position, site, role, is_active
+      FROM users
+      ORDER BY name
+    `);
+    const users = (userRows || []).map((u) => ({
+      userId: u.user_id || '',
+      pin: '', // Never expose PIN hashes to the client
+      name: u.name || '',
+      email: u.email || '',
+      phone: u.phone || '',
+      position: u.position || '',
+      site: u.site || '',
+      role: u.role || 'USER',
+      active: String(u.is_active === 1 ? 1 : 0),
+    }));
+
+    // People (active only) â€” roster for the employee dropdown when adding a user
+    const peopleRows = await queryAll(db, `
+      SELECT id, name, department, active, sector, rut, email
+      FROM people
+      WHERE active = 1
+      ORDER BY LOWER(name)
+    `);
+    const people = (peopleRows || []).map((p) => ({
+      id: p.id,
+      name: p.name || '',
+      department: p.department || '',
+      active: Number(p.active) === 1,
+      sector: p.sector || '',
+      rut: p.rut || '',
+      email: p.email || '',
+    }));
+
+    // Config flags (feature toggles)
+    const getConfigFlag = async (key, defaultVal) => {
+      const r = await queryOne(db, `SELECT value FROM config WHERE key = ? LIMIT 1`, [key]);
+      if (!r || r.value == null) return defaultVal;
+      return String(r.value).toUpperCase() === 'TRUE' || r.value === '1';
+    };
+
+    const [
+      reqEmailEnabled, reqPdfEnabled, quoEmailEnabled, quoPdfEnabled,
+      quoteEmailPending, quoteEmailQuoted, quoteEmailApproved,
+      quoteEmailSent, quoteEmailReceived, quoteEmailDespatched,
+      quoteEmailFinalReceived,
+    ] = await Promise.all([
+      getConfigFlag('reqEmailEnabled', true),
+      getConfigFlag('reqPdfEnabled', true),
+      getConfigFlag('quoEmailEnabled', true),
+      getConfigFlag('quoPdfEnabled', true),
+      getConfigFlag('quoteEmailPending', true),
+      getConfigFlag('quoteEmailQuoted', true),
+      getConfigFlag('quoteEmailApproved', true),
+      getConfigFlag('quoteEmailSent', false),
+      getConfigFlag('quoteEmailReceived', false),
+      getConfigFlag('quoteEmailDespatched', false),
+      getConfigFlag('quoteEmailFinalReceived', false),
+    ]);
+
+    return {
+      sites,
+      categories,
+      subCats,
+      brands,
+      suppliers,
+      currencies,
+      users,
+      people,
+      reqEmailEnabled,
+      reqPdfEnabled,
+      quoEmailEnabled,
+      quoPdfEnabled,
+      quoteEmailPending,
+      quoteEmailQuoted,
+      quoteEmailApproved,
+      quoteEmailSent,
+      quoteEmailReceived,
+      quoteEmailDespatched,
+      quoteEmailFinalReceived,
+    };
   },
 
   // CÃ³digo.js.getAutoSelectedSite â€” default active site.
@@ -1638,7 +1822,7 @@ const IMPLEMENTED = {
   },
 
   // updateRequirementOnSheetWithItemStatuses: updates requisition header + items and finishes bg job
-  updateRequirementOnSheetWithItemStatuses: async (db, args, authenticatedUser) => {
+  updateRequirementOnSheetWithItemStatuses: async (db, args, authenticatedUser, r2, appLocals) => {
     let orderId, header, items, customRecipient, jobId;
 
     // Handle both signatures:
@@ -1652,16 +1836,30 @@ const IMPLEMENTED = {
       jobId = args[4] || (header && header._jobId) || null;
     } else if (Array.isArray(args[0])) {
       const updates = args[0] || [];
+      const affectedRequisitionIds = new Set();
       for (const u of updates) {
         if (u && u.itemId) {
+          const item = await queryOne(db, 'SELECT requisition_id FROM requisition_items WHERE id = ?', [u.itemId]);
           await exec(db, 'UPDATE requisition_items SET status = ? WHERE id = ?', [u.status || 'Pending', u.itemId]);
+          if (item && item.requisition_id) affectedRequisitionIds.add(item.requisition_id);
+        }
+      }
+      const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+      for (const requisitionId of affectedRequisitionIds) {
+        const requisition = await queryOne(db, 'SELECT id, requisition_no, emails FROM requisitions WHERE id = ?', [requisitionId]);
+        if (requisition) {
+          try {
+            await notifyRequisitionEvent(db, appLocals, requisition, 'edited', actorUserId);
+          } catch (nErr) {
+            console.error('Requisition notification error:', nErr.message);
+          }
         }
       }
       return { success: true, count: updates.length };
     }
 
     try {
-      const req = await queryOne(db, 'SELECT id, mod_count FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
+      const req = await queryOne(db, 'SELECT id, mod_count, requisition_no, emails FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
       if (!req) {
         if (jobId) await IMPLEMENTED.bgFinishJob(db, [jobId, false, { step: 'Requirement not found', error: 'Requirement ' + orderId + ' not found' }]);
         return { success: false, message: 'Requirement not found: ' + orderId };
@@ -1735,6 +1933,16 @@ const IMPLEMENTED = {
             it.es || it.desc || null,
             existingItem.id
           ]);
+        }
+      }
+
+      const updatedReq = await queryOne(db, 'SELECT id, requisition_no, emails FROM requisitions WHERE id = ?', [req.id]);
+      if (updatedReq) {
+        try {
+          const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+          await notifyRequisitionEvent(db, appLocals, updatedReq, 'edited', actorUserId);
+        } catch (nErr) {
+          console.error('Requisition notification error:', nErr.message);
         }
       }
 
@@ -1848,12 +2056,12 @@ const IMPLEMENTED = {
 
   // CÃ³digo.js.sendFinalRFQ â€” send final RFQ/quote email with item table via Microsoft Graph,
   // save quote + quote_items into the database, and update requisition status.
-  sendFinalRFQ: async (db, args, authenticatedUser) => {
+  sendFinalRFQ: async (db, args, authenticatedUser, r2, appLocals) => {
     const details = args[0] || {};
     const orderId = String(details.orderId || details.refId || 'PENDING');
     const items = Array.isArray(details.items) ? details.items : (Array.isArray(details.deficitItems) ? details.deficitItems : []);
     const toEmailsRaw = String(details.to || details.emails || '').trim();
-    const ccEmailsRaw = String(details.cc || '').trim();
+    const ccEmailsRaw = String(details.cc || details.initialRecipientEmails || '').trim();
     const subject = String(details.subject || `REQ ${orderId} - Quote / RFQ`);
     const userBody = String(details.body || details.message || '');
     const createdBy = String(details.createdBy || details.userName || (authenticatedUser && authenticatedUser.name) || '').trim();
@@ -1880,7 +2088,7 @@ const IMPLEMENTED = {
           const ccRecipients = recipients(ccEmailsRaw);
 
           if (toRecipients.length > 0) {
-            const itemsTable = buildReqItemsTable(items);
+            const itemsTable = buildReqItemsTable(items, { supplierFacing: true });
             const headerInfo = `
               <div style="margin-bottom:12px;font-size:12px;color:#555;">
                 <strong>Req No:</strong> ${orderId}<br>
@@ -1945,14 +2153,17 @@ const IMPLEMENTED = {
     const displayDate = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
     // Lookup requisition by requisition_no
-    const reqRow = await queryOne(db, 'SELECT id, requisition_no, site FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
+    const reqRow = await queryOne(db, 'SELECT id, requisition_no, site, emails FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
     const requisitionId = reqRow ? reqRow.id : null;
 
     // Lookup supplier
     const supplierName = String(details.supplier || '').trim();
     const supplierRow = supplierName ? await queryOne(db, 'SELECT id, name FROM suppliers WHERE lower(name) = lower(?) LIMIT 1', [supplierName]) : null;
 
-    const emailsToSave = ccEmailsRaw || toEmailsRaw || '';
+    const emailsToSave = parseEmails([
+      ccEmailsRaw,
+      reqRow ? reqRow.emails : '',
+    ].filter(Boolean).join(',')).join(', ');
 
     await exec(db, `
       INSERT INTO quotes (
@@ -2021,9 +2232,37 @@ const IMPLEMENTED = {
 
       for (const item of items) {
         if (item.geo) {
-          await exec(db, `UPDATE requisition_items SET status = 'Quoted' WHERE requisition_id = ? AND geo = ?`, [requisitionId, item.geo]);
+          if (item.supplierNotes !== undefined) {
+            await exec(db, `UPDATE requisition_items SET status = 'Quoted', supplier_notes = ? WHERE requisition_id = ? AND geo = ?`, [String(item.supplierNotes == null ? '' : item.supplierNotes).trim(), requisitionId, item.geo]);
+          } else {
+            await exec(db, `UPDATE requisition_items SET status = 'Quoted' WHERE requisition_id = ? AND geo = ?`, [requisitionId, item.geo]);
+          }
         }
       }
+    }
+
+    try {
+      const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+      await notifyQuoteEvent(db, appLocals, {
+        id: quoteId,
+        quote_no: quoteNo,
+        emails: emailsToSave,
+        created_by: actorUserId || '',
+      }, 'created', actorUserId);
+      if (emailSent) {
+        await notifyQuoteEvent(db, appLocals, {
+          id: quoteId,
+          quote_no: quoteNo,
+          emails: emailsToSave,
+          created_by: actorUserId || '',
+        }, 'sent', actorUserId);
+      }
+      const relatedEmailList = parseEmails(emailsToSave);
+      if (relatedEmailList.length > 0) {
+        await autoSubscribeEmails(db, relatedEmailList, 'quote', quoteId);
+      }
+    } catch (nErr) {
+      console.error('Quote notification error:', nErr.message);
     }
 
     return {
@@ -2047,7 +2286,7 @@ const IMPLEMENTED = {
 
   // QuoteMgmtGS.markQuoteDeleted â€” mark a quote deleted.
   // QuoteMgmtGS.markQuoteDeleted â€” mark a quote deleted (all items and quote row).
-  markQuoteDeleted: async (db, args) => {
+  markQuoteDeleted: async (db, args, authenticatedUser, r2, appLocals) => {
     // Supports both signatures:
     // 1) (orderId, supplier, category, quoteId)
     // 2) (quoteId)
@@ -2096,14 +2335,32 @@ const IMPLEMENTED = {
     }
 
     for (const qid of targetQuoteIds) {
+      const quote = await queryOne(db, `
+        SELECT q.id, q.quote_no, q.emails, r.emails AS requisition_emails
+        FROM quotes q
+        LEFT JOIN requisitions r ON r.id = q.requisition_id
+        WHERE q.id = ?
+      `, [qid]);
       await exec(db, `UPDATE quotes SET status = 'Deleted', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [qid]);
       await exec(db, `UPDATE quote_items SET status = 'Deleted' WHERE quote_id = ?`, [qid]);
+      if (quote) {
+        try {
+          const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+          quote.emails = parseEmails([
+            quote.emails,
+            quote.requisition_emails,
+          ].filter(Boolean).join(',')).join(', ');
+          await notifyQuoteEvent(db, appLocals, quote, 'deleted', actorUserId);
+        } catch (nErr) {
+          console.error('Quote delete notification error:', nErr.message);
+        }
+      }
     }
     return { success: true, count: targetQuoteIds.length };
   },
 
   // CreateReqGS.processMassOrders â€” create ISSUE movements for pending requisition items.
-  processMassOrders: async (db, args, authenticatedUser) => {
+  processMassOrders: async (db, args, authenticatedUser, r2, appLocals) => {
     if (Array.isArray(args[0])) {
       const shipments = args[0];
       const results = [];
@@ -2112,26 +2369,56 @@ const IMPLEMENTED = {
         const items = Array.isArray(shipment.items) ? shipment.items : [];
         if (!items.length) continue;
 
-        const requisitionId = uuidv4();
-        const requisitionNo = await nextRequisitionNumber(db);
+        const relatedEmails = Object.prototype.hasOwnProperty.call(shipment, 'emails')
+          ? shipment.emails
+          : (shipment.to || '');
         const site = String(shipment.site || '').trim();
         const siteRow = site
-          ? await queryOne(db, 'SELECT id FROM sites WHERE lower(name) = lower(?) OR lower(site_id) = lower(?) LIMIT 1', [site, site])
+          ? await queryOne(db, 'SELECT id, name, code FROM sites WHERE lower(name) = lower(?) OR lower(site_id) = lower(?) LIMIT 1', [site, site])
           : null;
+        const requisitionId = uuidv4();
+        const requisitionNo = await nextRequisitionNumber(
+          db,
+          siteRow ? siteRow.code : '',
+          shipment.category || 'General'
+        );
 
         await exec(db, `
           INSERT INTO requisitions (
-            id, requisition_no, site_id, requested_by, notes, status, category
+            id, requisition_no, site_id, site, requested_by, notes, status, category,
+            sub_area, sub_area_no, emails
           )
-          VALUES (?, ?, ?, ?, ?, 'pending', ?)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
         `, [
           requisitionId,
           requisitionNo,
           siteRow ? siteRow.id : null,
+          siteRow ? siteRow.name : site,
           shipment.userName || shipment.currentUserEmail || '',
           shipment.body || '',
-          shipment.category || 'General'
+          shipment.category || 'General',
+          shipment.subArea || '',
+          shipment.subAreaNumber || shipment.subAreaNo || '',
+          relatedEmails || ''
         ]);
+
+        // --- Notifications: create + auto-subscribe related emails ---
+        try {
+          const reqRecord = {
+            id: requisitionId,
+            requisition_no: requisitionNo,
+            emails: relatedEmails,
+            created_by: shipment.userName || shipment.currentUserEmail || '',
+          };
+          const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+          await notifyRequisitionEvent(db, appLocals, reqRecord, 'created', actorUserId || '');
+          const emailsArray = parseEmails(relatedEmails);
+          if (emailsArray.length > 0) {
+            await autoSubscribeEmails(db, emailsArray, 'requisition', requisitionId);
+          }
+        } catch (nErr) {
+          console.error('Requisition notification error:', nErr.message);
+        }
 
         for (const item of items) {
           const product = await queryOne(db, 'SELECT id, geo, pn, description, description_es FROM products WHERE geo = ? LIMIT 1', [item.geo]);
@@ -2167,7 +2454,7 @@ const IMPLEMENTED = {
           emailResult = { emailSent: false, emailError: 'Requisition email delivery is not enabled.' };
         } else {
           try {
-            emailResult = await sendRequirementEmail(shipment, requisitionNo, authenticatedUser);
+            emailResult = await sendRequirementEmail(db, shipment, requisitionNo, authenticatedUser);
           } catch (error) {
             emailResult = { emailSent: false, emailError: error.message };
           }
@@ -2292,10 +2579,13 @@ const IMPLEMENTED = {
 
     let issued = 0;
     let returned = 0;
+    let itemIdx = 0;
 
     for (const it of items) {
       const qty = Number(it.qty) || 0;
       if (!it.geo || qty === 0) continue;
+      itemIdx++;
+      const rowMovementId = items.length > 1 ? `${movementId}-${itemIdx}` : movementId;
 
       if (qty > 0) {
         issued++;
@@ -2304,7 +2594,7 @@ const IMPLEMENTED = {
             (movement_id, type, movement_timestamp, geo, quantity, qty, person, sector,
              maquina, generador, vehiculo, condition, comments, site, performed_by)
           VALUES (?, 'ISSUE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [movementId, ts, it.geo, qty, qty, payload.person || '', payload.sector || '',
+        `, [rowMovementId, ts, it.geo, qty, qty, payload.person || '', payload.sector || '',
           payload.maquina || '', payload.generador || '', payload.vehiculo || '',
           condition, payload.comments || '', site, payload.person || 'System']);
 
@@ -2320,7 +2610,7 @@ const IMPLEMENTED = {
             (movement_id, type, movement_timestamp, geo, quantity, qty, person, sector,
              maquina, generador, vehiculo, condition, comments, site, performed_by)
           VALUES (?, 'RETURN', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Good', ?, ?, ?)
-        `, [movementId, ts, it.geo, returnQty, returnQty, payload.person || '',
+        `, [rowMovementId, ts, it.geo, returnQty, returnQty, payload.person || '',
           payload.sector || '', payload.maquina || '', payload.generador || '',
           payload.vehiculo || '', '[Exchange/Return via Issue] ' + (payload.comments || ''),
           site, payload.person || 'System']);
@@ -2364,16 +2654,19 @@ const IMPLEMENTED = {
     const site = payload.userSite || '';
     const ts = new Date().toISOString();
 
+    let itemIdx = 0;
     for (const it of items) {
       const qty = Math.abs(Number(it.qty) || 0);
       if (!it.geo || qty === 0) continue;
+      itemIdx++;
+      const rowMovementId = items.length > 1 ? `${movementId}-${itemIdx}` : movementId;
 
       await exec(db, `
         INSERT INTO inventory_movements
           (movement_id, type, movement_timestamp, geo, quantity, qty, person, sector,
            maquina, generador, vehiculo, condition, comments, site, performed_by)
         VALUES (?, 'RETURN', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Good', ?, ?, ?)
-      `, [movementId, ts, it.geo, qty, qty, payload.person || '', payload.sector || '',
+      `, [rowMovementId, ts, it.geo, qty, qty, payload.person || '', payload.sector || '',
         payload.maquina || '', payload.generador || '', payload.vehiculo || '',
         payload.comments || '', site, payload.person || 'System']);
 
@@ -2462,60 +2755,68 @@ const IMPLEMENTED = {
   // Get draft requisitions.
   // Get draft requisitions in the shape CreateReqJS expects.
   getDrafts: async (db) => {
-    const draftRows = await queryAll(db, `
-      SELECT r.id, r.requisition_no, r.site_id, r.site, r.requested_by, r.priority,
-             r.notes, r.status, r.created_at, r.updated_at, r.category,
-             r.sub_area, r.sub_area_no, r.emails,
-             s.name AS site_name
+    const rows = await queryAll(db, `
+      SELECT r.id AS draft_id, r.requisition_no, r.site, r.requested_by,
+             r.notes, r.created_at, r.updated_at, r.category, r.sub_area, r.sub_area_no,
+             r.emails, s.name AS site_name,
+             ri.id AS item_id, ri.quantity_requested AS item_qty,
+             ri.original_quantity, ri.item_notes, ri.supplier_notes,
+             ri.images, ri.geo, ri.pn, ri.description_es AS item_desc_es,
+             p.name AS product_name, p.description AS product_desc
       FROM requisitions r
       LEFT JOIN sites s ON s.id = r.site_id
-      WHERE r.status = 'draft' OR r.requisition_no LIKE 'DRAFT-%'
-      ORDER BY r.created_at DESC
+      LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
+      LEFT JOIN products p ON p.id = ri.product_id
+      WHERE (r.status = 'draft' OR r.requisition_no LIKE 'DRAFT-%')
+      ORDER BY COALESCE(NULLIF(r.updated_at, ''), r.created_at) DESC, r.created_at DESC, ri.id ASC
     `);
 
-    const result = [];
-    for (const d of draftRows) {
-      const items = await queryAll(db, `
-        SELECT ri.id, ri.quantity_requested AS qty, ri.original_quantity, ri.item_notes, ri.supplier_notes,
-               ri.images, ri.geo, ri.pn, ri.description_es AS desc, ri.description_es AS es,
-               p.name AS product_name, p.description AS product_desc
-        FROM requisition_items ri
-        LEFT JOIN products p ON p.id = ri.product_id
-        WHERE ri.requisition_id = ?
-        ORDER BY ri.id ASC
-      `, [d.id]);
+    const draftsById = new Map();
+    for (const row of rows) {
+      let draft = draftsById.get(row.draft_id);
+      if (!draft) {
+        const latestAt = row.updated_at || row.created_at;
+        const latestDate = latestAt ? new Date(latestAt) : null;
+        draft = {
+          draftId: row.requisition_no || row.draft_id,
+          id: row.draft_id,
+          fecha: latestDate && Number.isFinite(latestDate.getTime()) ? latestDate.toISOString() : '',
+          site: row.site || row.site_name || '',
+          user: row.requested_by || '',
+          category: row.category || 'General',
+          subArea: row.sub_area || '',
+          subAreaNo: row.sub_area_no || '',
+          emails: row.emails || '',
+          notes: row.notes || '',
+          items: []
+        };
+        draftsById.set(row.draft_id, draft);
+      }
 
-      result.push({
-        draftId: d.requisition_no || d.id,
-        id: d.id,
-        fecha: d.created_at ? new Date(d.created_at).toISOString() : new Date().toISOString(),
-        site: d.site || d.site_name || '',
-        user: d.requested_by || '',
-        category: d.category || 'General',
-        subArea: d.sub_area || '',
-        subAreaNo: d.sub_area_no || '',
-        emails: d.emails || '',
-        notes: d.notes || '',
-        items: (items || []).map(it => {
-          let imgs = it.images;
-          if (typeof imgs === 'string' && imgs.startsWith('[')) {
-            try { imgs = JSON.parse(imgs); } catch (e) { }
-          }
-          return {
-            pn: it.pn || '',
-            geo: it.geo || '',
-            desc: it.desc || it.product_desc || it.product_name || '',
-            es: it.es || it.desc || it.product_desc || it.product_name || '',
-            qty: Number(it.qty) || 0,
-            originalQty: Number(it.original_quantity || it.qty) || 0,
-            itemNotes: it.item_notes || '',
-            supplierNotes: it.supplier_notes || '',
-            images: imgs || ''
-          };
-        })
-      });
+      if (row.item_id !== null && row.item_id !== undefined) {
+        let images = row.images;
+        if (typeof images === 'string' && images.startsWith('[')) {
+          try { images = JSON.parse(images); } catch (e) { }
+        }
+        draft.items.push({
+          pn: row.pn || '',
+          geo: row.geo || '',
+          desc: row.item_desc_es || row.product_desc || row.product_name || '',
+          es: row.item_desc_es || row.product_desc || row.product_name || '',
+          en: row.product_desc || '',
+          qty: Number(row.item_qty) || 0,
+          originalQty: Number(row.original_quantity || row.item_qty) || 0,
+          itemNotes: row.item_notes || '',
+          supplierNotes: row.supplier_notes || '',
+          images: images || ''
+        });
+      }
     }
-    return result;
+    return Array.from(draftsById.values()).sort((a, b) => {
+      const aTime = Date.parse(a.fecha) || 0;
+      const bTime = Date.parse(b.fecha) || 0;
+      return bTime - aTime;
+    });
   },
 
   // Import min/max levels from array of rows.
@@ -2697,7 +2998,7 @@ const IMPLEMENTED = {
         ]);
       }
 
-      results.push({ draftId, id: reqId });
+      results.push({ draftId, id: reqId, category: shipment.category || 'General' });
     }
 
     return { success: true, drafts: results };
@@ -2718,9 +3019,11 @@ const IMPLEMENTED = {
   // Frontend field names: qty, price, es, total, supplierQuoteNo, quotedDocUrl,
   // clearQuotedDoc, status, deleted, approvedQty. Map to DB columns: quantity, unit_price,
   // description_es, total_price, supplier_quote_no, quoted_doc_url, status, approved_qty.
-  updateQuoteWithItems: async (db, args) => {
+  updateQuoteWithItems: async (db, args, authenticatedUser, r2, appLocals) => {
     const q = args[0] || {};
     const items = q.items || [];
+    const jobId = q._jobId || args[1];
+    const quoteNote = q.quote_note !== undefined ? String(q.quote_note || '') : null;
     console.log('[updateQuoteWithItems] Received q:', JSON.stringify({
       orderId: q.orderId,
       quoteId: q.quoteId,
@@ -2744,10 +3047,18 @@ const IMPLEMENTED = {
     }
 
     // Helper to resolve quote uuid from id or quote_no
+    const resolvedQuoteIds = new Map();
     async function resolveQuoteUuid(rawId) {
       if (!rawId) return null;
-      const r = await queryOne(db, 'SELECT id FROM quotes WHERE id = ? OR quote_no = ? LIMIT 1', [rawId, rawId]);
-      return r ? r.id : null;
+      const key = String(rawId);
+      if (!resolvedQuoteIds.has(key)) {
+        resolvedQuoteIds.set(key, queryOne(
+          db,
+          'SELECT id FROM quotes WHERE id = ? OR quote_no = ? LIMIT 1',
+          [rawId, rawId]
+        ).then((row) => row ? row.id : null));
+      }
+      return resolvedQuoteIds.get(key);
     }
 
     let defaultQuoteId = q.quoteId || q.id || null;
@@ -2756,6 +3067,8 @@ const IMPLEMENTED = {
     }
 
     let quoteId = await resolveQuoteUuid(defaultQuoteId);
+    let quoteCreated = false;
+    let quoteEmails = '';
     const quoteNo = q.quoteNo || '';
 
     // If no quote row found by ID, try looking up by orderId + supplier
@@ -2782,43 +3095,144 @@ const IMPLEMENTED = {
       const supplier = q.supplier || (items[0] && items[0].supplier) || '';
       const category = q.category || (items[0] && items[0].category) || '';
       const reqRow = orderId
-        ? await queryOne(db, 'SELECT id FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId])
+        ? await queryOne(db, 'SELECT id, emails FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId])
         : null;
       const reqId = reqRow ? reqRow.id : null;
-      await exec(db, "INSERT INTO quotes (id, quote_no, requisition_id, ref_id, supplier, category, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        [newId, quoteNo || newId, reqId, orderId || null, supplier, category, q.createdBy || 'system']);
+      quoteEmails = parseEmails([
+        q.emails,
+        reqRow ? reqRow.emails : '',
+      ].filter(Boolean).join(',')).join(', ');
+      await exec(db, "INSERT INTO quotes (id, quote_no, requisition_id, ref_id, supplier, category, status, created_by, emails, quote_note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        [newId, quoteNo || newId, reqId, orderId || null, supplier, category, q.createdBy || 'system', quoteEmails || null, quoteNote]);
       quoteId = newId;
+      quoteCreated = true;
       console.log('[updateQuoteWithItems] Created quote row with id:', quoteId);
     }
 
     const affectedQuoteIds = new Set();
     if (quoteId) affectedQuoteIds.add(quoteId);
+    const itemQuoteIds = new Map();
+    for (const it of items) {
+      let itemQuoteId = quoteId;
+      if (it.quoteId) {
+        const resolved = await resolveQuoteUuid(it.quoteId);
+        if (resolved) itemQuoteId = resolved;
+      }
+      itemQuoteIds.set(it, itemQuoteId);
+      if (itemQuoteId) affectedQuoteIds.add(itemQuoteId);
+    }
+
+    const quoteSnapshots = new Map();
+    for (const affectedQuoteId of affectedQuoteIds) {
+      if (quoteCreated && affectedQuoteId === quoteId) continue;
+      const snapshot = await queryOne(db, `
+        SELECT q.id, q.quote_no, q.emails, q.status, r.emails AS requisition_emails
+        FROM quotes q
+        LEFT JOIN requisitions r ON r.id = q.requisition_id
+        WHERE q.id = ?
+      `, [affectedQuoteId]);
+      if (snapshot) {
+        const storedEmails = String(snapshot.emails || '');
+        const relatedEmails = parseEmails([
+          snapshot.emails,
+          snapshot.requisition_emails,
+        ].filter(Boolean).join(',')).join(', ');
+        snapshot.emails = relatedEmails;
+        quoteSnapshots.set(affectedQuoteId, snapshot);
+        if (relatedEmails && relatedEmails !== storedEmails) {
+          await exec(db, 'UPDATE quotes SET emails = ? WHERE id = ?', [relatedEmails, affectedQuoteId]);
+        }
+      }
+    }
 
     // Upsert / update each item
+    const quoteEventHints = new Map();
+    const eventForItemStatus = (status) => {
+      const normalized = String(status || '').trim().toLowerCase();
+      if (normalized === 'final received') return 'final_received';
+      if (normalized === 'partial received' || normalized === 'received') return 'received';
+      if (normalized === 'despatched' || normalized === 'dispatched') return 'despatched';
+      if (normalized === 'approved') return 'approved';
+      if (normalized === 'quoted' || normalized === 'sent') return 'sent';
+      return null;
+    };
+    const eventForQuoteStatus = (status) => (
+      String(status || '').trim().toLowerCase() === 'deleted'
+        ? 'deleted'
+        : eventForItemStatus(status)
+    );
+
+    const existingQuoteItemsById = new Map();
+    const existingQuoteItemsByGeo = new Map();
+    const existingQuoteItemsByPn = new Map();
+    const indexExistingQuoteItem = (item) => {
+      existingQuoteItemsById.set(String(item.id), item);
+      if (item.geo) {
+        const key = `${item.quote_id}|${item.geo}`;
+        if (!existingQuoteItemsByGeo.has(key)) existingQuoteItemsByGeo.set(key, item);
+      }
+      if (item.pn) {
+        const key = `${item.quote_id}|${item.pn}`;
+        if (!existingQuoteItemsByPn.has(key)) existingQuoteItemsByPn.set(key, item);
+      }
+    };
+    const quoteIdList = Array.from(affectedQuoteIds);
+    for (let offset = 0; offset < quoteIdList.length; offset += 400) {
+      const quoteIdChunk = quoteIdList.slice(offset, offset + 400);
+      const placeholders = quoteIdChunk.map(() => '?').join(',');
+      const existingItems = await queryAll(db, `
+        SELECT id, quote_id, geo, pn, supplier_quote_no, quoted_doc_url,
+               status, approved_qty, received_qty, despatched_qty, quantity, unit_price
+        FROM quote_items
+        WHERE quote_id IN (${placeholders})
+        ORDER BY id
+      `, quoteIdChunk);
+      existingItems.forEach(indexExistingQuoteItem);
+    }
+
+    const requestedItemIds = Array.from(new Set(items
+      .map((item) => item && item.id)
+      .filter((id) => id !== undefined && id !== null && id !== '')
+      .map(String)
+      .filter((id) => !existingQuoteItemsById.has(id))));
+    for (let offset = 0; offset < requestedItemIds.length; offset += 400) {
+      const itemIdChunk = requestedItemIds.slice(offset, offset + 400);
+      const placeholders = itemIdChunk.map(() => '?').join(',');
+      const existingItems = await queryAll(db, `
+        SELECT id, quote_id, geo, pn, supplier_quote_no, quoted_doc_url,
+               status, approved_qty, received_qty, despatched_qty, quantity, unit_price
+        FROM quote_items
+        WHERE id IN (${placeholders})
+        ORDER BY id
+      `, itemIdChunk);
+      existingItems.forEach(indexExistingQuoteItem);
+    }
+
+    const itemWriteStatements = [];
     for (const it of items) {
       const isDeleted = Boolean(it.deleted || it.status === 'Deleted');
       const itemStatus = isDeleted ? 'Deleted' : (it.status || 'Pending');
 
-      let itQuoteId = quoteId;
-      if (it.quoteId) {
-        const resolved = await resolveQuoteUuid(it.quoteId);
-        if (resolved) itQuoteId = resolved;
-      }
+      const itQuoteId = itemQuoteIds.get(it) || quoteId;
       affectedQuoteIds.add(itQuoteId);
 
       const itemGeo = it.origGeo || it.geo || '';
       const itemPn = it.origPn || it.pn || '';
 
       // Find existing item
-      let existing = null;
-      if (it.id) {
-        existing = await queryOne(db, 'SELECT id, supplier_quote_no, quoted_doc_url, status, approved_qty, quantity, unit_price FROM quote_items WHERE id = ? LIMIT 1', [it.id]);
-      }
-      if (!existing && itemGeo) {
-        existing = await queryOne(db, 'SELECT id, supplier_quote_no, quoted_doc_url, status, approved_qty, quantity, unit_price FROM quote_items WHERE quote_id = ? AND geo = ? LIMIT 1', [itQuoteId, itemGeo]);
-      }
-      if (!existing && itemPn) {
-        existing = await queryOne(db, 'SELECT id, supplier_quote_no, quoted_doc_url, status, approved_qty, quantity, unit_price FROM quote_items WHERE quote_id = ? AND pn = ? LIMIT 1', [itQuoteId, itemPn]);
+      const existing = (it.id && existingQuoteItemsById.get(String(it.id))) ||
+        (itemGeo && existingQuoteItemsByGeo.get(`${itQuoteId}|${itemGeo}`)) ||
+        (itemPn && existingQuoteItemsByPn.get(`${itQuoteId}|${itemPn}`)) ||
+        null;
+
+      const oldItemStatus = String(existing && existing.status || '').trim().toLowerCase();
+      const newItemStatus = String(itemStatus || '').trim().toLowerCase();
+      if (oldItemStatus !== newItemStatus) {
+        const event = eventForItemStatus(itemStatus);
+        if (event) {
+          if (!quoteEventHints.has(itQuoteId)) quoteEventHints.set(itQuoteId, new Set());
+          quoteEventHints.get(itQuoteId).add(event);
+        }
       }
 
       const quantity = (it.qty !== undefined && it.qty !== null) ? Number(it.qty)
@@ -2843,13 +3257,37 @@ const IMPLEMENTED = {
       const itemSupplierQuoteNo = it.supplierQuoteNo !== undefined ? it.supplierQuoteNo : null;
       const itemDocUrl = it.clearQuotedDoc ? '' : (it.quotedDocUrl !== undefined ? it.quotedDocUrl : null);
       const itemReceivedQty = (it.receivedQty !== undefined && it.receivedQty !== null && String(it.receivedQty).trim() !== '') ? Number(it.receivedQty) : null;
-      const itemDespatchedQty = (it.despatchedQty !== undefined && it.despatchedQty !== null && String(it.despatchedQty).trim() !== '') ? Number(it.despatchedQty) : null;
+      let itemDespatchedQty = (it.despatchedQty !== undefined && it.despatchedQty !== null && String(it.despatchedQty).trim() !== '' && Number(it.despatchedQty) > 0)
+        ? Number(it.despatchedQty)
+        : null;
+      if (itemDespatchedQty === null) {
+        if (newItemStatus === 'despatched') {
+          const fallbackDesp = (itemReceivedQty !== null && itemReceivedQty > 0)
+            ? itemReceivedQty
+            : (approvedQty > 0 ? approvedQty : quantity);
+          if (fallbackDesp > 0) itemDespatchedQty = fallbackDesp;
+        } else if ((newItemStatus === 'final received' || newItemStatus === 'received') && existing && !(Number(existing.despatched_qty) > 0)) {
+          const prevDesp = (Number(existing.received_qty) > 0)
+            ? Number(existing.received_qty)
+            : (Number(existing.approved_qty) > 0 ? Number(existing.approved_qty) : Number(existing.quantity || 0));
+          if (prevDesp > 0) itemDespatchedQty = prevDesp;
+        }
+      }
+      const discountPct = it.discountPct !== undefined && it.discountPct !== null && it.discountPct !== ''
+        ? Number(it.discountPct)
+        : null;
+      const freight = it.freight !== undefined && it.freight !== null && it.freight !== ''
+        ? Number(it.freight)
+        : null;
 
       if (existing) {
-        await exec(db, `UPDATE quote_items SET
+        itemWriteStatements.push({
+          sql: `UPDATE quote_items SET
           quantity = ?,
           unit_price = ?,
           total_price = ?,
+          discount_pct = COALESCE(?, discount_pct),
+          freight = COALESCE(?, freight),
           geo = CASE WHEN ? != '' THEN ? ELSE geo END,
           pn = CASE WHEN ? != '' THEN ? ELSE pn END,
           description_es = COALESCE(?, description_es),
@@ -2863,10 +3301,12 @@ const IMPLEMENTED = {
           supplier_quote_no = COALESCE(?, supplier_quote_no),
           quoted_doc_url = CASE WHEN ? = 1 THEN '' ELSE COALESCE(?, quoted_doc_url) END
         WHERE id = ?`,
-          [
+          params: [
             quantity,
             unitPrice,
             itemTotal,
+            discountPct,
+            freight,
             it.geo || '', it.geo || '',
             it.pn || '', it.pn || '',
             it.es || it.description_es || null,
@@ -2882,15 +3322,18 @@ const IMPLEMENTED = {
             itemDocUrl,
             existing.id
           ]
-        );
+        });
       } else {
-        await exec(db, 'INSERT INTO quote_items (quote_id, product_id, quantity, unit_price, total_price, geo, pn, description_es, description_en, supplier, category, status, approved_qty, supplier_quote_no, quoted_doc_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          [
+        itemWriteStatements.push({
+          sql: 'INSERT INTO quote_items (quote_id, product_id, quantity, unit_price, total_price, discount_pct, freight, geo, pn, description_es, description_en, supplier, category, status, approved_qty, supplier_quote_no, quoted_doc_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          params: [
             itQuoteId,
             it.product_id || null,
             quantity,
             unitPrice,
             itemTotal,
+            discountPct === null ? 0 : discountPct,
+            freight === null ? 0 : freight,
             it.geo || '',
             it.pn || '',
             it.es || it.description_es || '',
@@ -2902,19 +3345,42 @@ const IMPLEMENTED = {
             itemSupplierQuoteNo,
             itemDocUrl
           ]
-        );
+        });
+      }
+    }
+
+    if (itemWriteStatements.length) {
+      if (typeof db.batch === 'function' && typeof db.prepare === 'function') {
+        await db.batch(itemWriteStatements.map(({ sql, params }) => db.prepare(sql).bind(...params)));
+      } else {
+        for (const statement of itemWriteStatements) {
+          await exec(db, statement.sql, statement.params);
+        }
       }
     }
 
     // Recalculate quote totals and status for each affected quote
     let finalTotal = 0;
+    const updatedQuoteStatuses = new Map();
     const quotedDocUrl = q.quotedDocUrl || '';
-    const supplierQuoteNo = q.supplierQuoteNo || (items.find(it => it.supplierQuoteNo) || {}).supplierQuoteNo || null;
+    const supplierQuoteNo = q.supplierQuoteNo || (items.find(it => it && it.supplierQuoteNo) || {}).supplierQuoteNo || null;
+    const quoteCurrency = q.currency || (items.find(it => it && it.currency) || {}).currency || null;
+    const exItem = items.find(it => it && it.exchangeRate !== undefined && it.exchangeRate !== null && it.exchangeRate !== '');
+    const quoteExchangeRate = q.exchangeRate !== undefined && q.exchangeRate !== null && q.exchangeRate !== ''
+      ? Number(q.exchangeRate)
+      : (exItem ? Number(exItem.exchangeRate) : null);
+    const clearedQuoteIds = new Set();
+    for (const it of items) {
+      if (it && it.clearQuotedDoc) {
+        clearedQuoteIds.add(itemQuoteIds.get(it) || quoteId);
+      }
+    }
+    const actorEmail = q.currentUserEmail || (authenticatedUser && (authenticatedUser.email || authenticatedUser.userId)) || null;
 
     for (const qId of affectedQuoteIds) {
-      const qItems = await queryAll(db, 'SELECT status, total_price FROM quote_items WHERE quote_id = ?', [qId]);
-      const activeTotal = qItems
-        .filter(item => item.status !== 'Deleted')
+      const qItems = await queryAll(db, 'SELECT status, total_price, quoted_doc_url FROM quote_items WHERE quote_id = ?', [qId]);
+      const activeItems = qItems.filter(item => item.status !== 'Deleted');
+      const activeTotal = activeItems
         .reduce((sum, item) => sum + (Number(item.total_price) || 0), 0);
 
       if (qId === quoteId) {
@@ -2937,14 +3403,96 @@ const IMPLEMENTED = {
         }
       }
 
-      await exec(db, 'UPDATE quotes SET status = ?, subtotal = ?, total = ?, ref_cotiz = COALESCE(?, ref_cotiz), quoted_doc_url = COALESCE(?, quoted_doc_url), updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-        [newStatus, activeTotal, activeTotal, supplierQuoteNo, quotedDocUrl || null, qId]);
+      // Avoid letting a quote-level quoted_doc_url leak onto unticked/cleared lines
+      // via COALESCE(NULLIF(qi.quoted_doc_url, ''), q.quoted_doc_url) in GET /quotes.
+      const allActiveHaveDoc = activeItems.length > 0 && activeItems.every(item => Boolean(String(item.quoted_doc_url || '').trim()));
+      const noActiveHasDoc = activeItems.length === 0 || activeItems.every(item => !String(item.quoted_doc_url || '').trim());
+      let nextQuoteDocUrl = null;
+      let clearQuoteDoc = 0;
+      if (clearedQuoteIds.has(qId) && noActiveHasDoc) {
+        clearQuoteDoc = 1;
+      } else if (quotedDocUrl && allActiveHaveDoc) {
+        nextQuoteDocUrl = quotedDocUrl;
+      }
+
+      updatedQuoteStatuses.set(qId, newStatus);
+      await exec(db, `UPDATE quotes SET
+          status = ?,
+          subtotal = ?,
+          total = ?,
+          ref_cotiz = COALESCE(?, ref_cotiz),
+          quoted_doc_url = CASE WHEN ? = 1 THEN '' ELSE COALESCE(?, quoted_doc_url) END,
+          quote_note = COALESCE(?, quote_note),
+          currency = COALESCE(?, currency),
+          exchange_rate = COALESCE(?, exchange_rate),
+          last_modified_by = COALESCE(?, last_modified_by),
+          last_modified_date = CURRENT_TIMESTAMP,
+          mod_count = COALESCE(mod_count, 0) + 1,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?`,
+        [
+          newStatus,
+          activeTotal,
+          activeTotal,
+          supplierQuoteNo,
+          clearQuoteDoc,
+          nextQuoteDocUrl,
+          quoteNote,
+          quoteCurrency,
+          Number.isFinite(quoteExchangeRate) ? quoteExchangeRate : null,
+          actorEmail,
+          qId
+        ]);
     }
 
-    // Finish background job if called via bgFireAndForget
-    const jobId = q._jobId || args[1];
     if (jobId) {
       await IMPLEMENTED.bgFinishJob(db, [jobId, true, { step: 'Done', progress: 100 }]);
+    }
+
+    if (quoteCreated) {
+      try {
+        const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+        await notifyQuoteEvent(db, appLocals, {
+          id: quoteId,
+          quote_no: quoteNo || quoteId,
+          emails: quoteEmails,
+          created_by: actorUserId || '',
+        }, 'created', actorUserId);
+        const relatedEmailList = parseEmails(quoteEmails);
+        if (relatedEmailList.length > 0) {
+          await autoSubscribeEmails(db, relatedEmailList, 'quote', quoteId);
+        }
+      } catch (nErr) {
+        console.error('Quote notification error:', nErr.message);
+      }
+    }
+    const eventPriority = ['deleted', 'final_received', 'received', 'despatched', 'approved', 'sent', 'edited'];
+    const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+    for (const [affectedQuoteId, snapshot] of quoteSnapshots) {
+      const hintedEvents = quoteEventHints.get(affectedQuoteId);
+      const newStatusEvent = eventForQuoteStatus(updatedQuoteStatuses.get(affectedQuoteId));
+      const oldStatus = String(snapshot.status || '').trim().toLowerCase();
+      let event = newStatusEvent && newStatusEvent !== 'edited'
+        ? newStatusEvent
+        : 'edited';
+      if (hintedEvents && hintedEvents.size > 0) {
+        const hintedEvent = eventPriority.find((candidate) => hintedEvents.has(candidate));
+        if (hintedEvent) event = hintedEvent;
+      }
+      const alreadyAtEventStatus = (
+        (event === 'approved' && oldStatus === 'approved') ||
+        (event === 'sent' && (oldStatus === 'sent' || oldStatus === 'quoted')) ||
+        (event === 'despatched' && (oldStatus === 'despatched' || oldStatus === 'dispatched')) ||
+        (event === 'received' && (oldStatus === 'received' || oldStatus === 'partial received')) ||
+        (event === 'final_received' && oldStatus === 'final received') ||
+        (event === 'deleted' && oldStatus === 'deleted')
+      );
+      if (alreadyAtEventStatus) continue;
+      try {
+        await notifyQuoteEvent(db, appLocals, snapshot, event, actorUserId);
+      } catch (nErr) {
+        console.error('Quote notification error:', nErr.message);
+      }
     }
 
     return { success: true, total: finalTotal };
@@ -2985,20 +3533,45 @@ const IMPLEMENTED = {
       const u = newData || {};
       const userId = String(u.userId || oldIdentifier || '').trim().replace(/[,\s]/g, '');
       const email = String(u.email || '').trim().toLowerCase();
-      if (!userId || !email) return { success: false, message: 'User ID and email are required.' };
+      const isCreate = oldIdentifier == null || String(oldIdentifier).trim() === '';
+      if (!/^\d{4}$/.test(userId)) {
+        return { success: false, message: 'User ID must be exactly 4 digits.' };
+      }
+      if (!email) return { success: false, message: 'Email is required.' };
 
-      const existing = await queryOne(db, 'SELECT id FROM users WHERE user_id = ? LIMIT 1', [String(oldIdentifier || userId).trim().replace(/[,\s]/g, '')]);
-      if (!existing) return { success: false, message: 'User account not found.' };
+      const existing = isCreate
+        ? null
+        : await queryOne(db, 'SELECT id FROM users WHERE user_id = ? LIMIT 1', [String(oldIdentifier).trim().replace(/[,\s]/g, '')]);
+      if (!isCreate && !existing) return { success: false, message: 'User account not found.' };
+
+      const idOwner = await queryOne(db, 'SELECT id FROM users WHERE user_id = ? LIMIT 1', [userId]);
+      if (idOwner && (!existing || idOwner.id !== existing.id)) {
+        return { success: false, message: 'User ID is already assigned to another account.' };
+      }
 
       const emailOwner = await queryOne(db, 'SELECT id FROM users WHERE lower(trim(email)) = ? LIMIT 1', [email]);
-      if (emailOwner && emailOwner.id !== existing.id) {
+      if (emailOwner && (!existing || emailOwner.id !== existing.id)) {
         return { success: false, message: 'Email is already assigned to another user.' };
       }
 
       const pin = String(u.pin || '').trim();
+      if (isCreate && !/^\d{4}$/.test(pin)) {
+        return { success: false, message: 'PIN must be exactly 4 digits for a new user.' };
+      }
       const pinHash = pin && pin !== 'Protected' && pin !== 'Not set'
         ? bcrypt.hashSync(pin, 10)
         : null;
+      if (isCreate) {
+        await exec(db, `
+          INSERT INTO users (user_id, email, pin_hash, name, phone, position, site, role, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          userId, email, pinHash, u.name || null, u.phone || null, u.position || null,
+          u.site || null, u.role || 'USER', u.active === '0' || u.active === 0 ? 0 : 1
+        ]);
+        return { success: true, userId };
+      }
+
       const params = [
         userId, email, u.name || null, u.phone || null, u.position || null,
         u.site || null, u.role || 'operator', u.active === '0' || u.active === 0 ? 0 : 1,
@@ -3012,6 +3585,49 @@ const IMPLEMENTED = {
         WHERE id = ?
       `, params);
       return { success: true, userId };
+    }
+
+    if (type === 'SubAreas') {
+      const s = newData || {};
+      const name = String(s.name || '').trim();
+      if (!name) return { success: false, message: 'Sub Area name is required.' };
+      const existing = await queryOne(db, 'SELECT id FROM sub_areas WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [name]);
+      if (existing) {
+        await exec(db, `
+          UPDATE sub_areas SET email = ?, site = ?, suffix = ?, active = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `, [s.email || null, s.site || 'Workshop', s.suffix || null, s.active === '0' || s.active === 0 ? 0 : 1, existing.id]);
+        return { success: true, name };
+      }
+      await exec(db, `
+        INSERT INTO sub_areas (name, email, site, suffix, active)
+        VALUES (?, ?, ?, ?, ?)
+      `, [name, s.email || null, s.site || 'Workshop', s.suffix || null, s.active === '0' || s.active === 0 ? 0 : 1]);
+      return { success: true, name };
+    }
+
+    if (type === 'Sites') {
+      const s = newData || {};
+      const name = String(s.name || '').trim();
+      if (!name) return { success: false, message: 'Site name is required.' };
+      const existing = await queryOne(db, 'SELECT id, name FROM sites WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [name]);
+      // Look up the site being edited by its original name
+      const originalSite = oldIdentifier ? await queryOne(db, 'SELECT id FROM sites WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [String(oldIdentifier).trim()]) : null;
+      if (existing && originalSite && existing.id !== originalSite.id) {
+        return { success: false, message: 'Site name already exists.' };
+      }
+      const targetId = existing ? existing.id : (originalSite ? originalSite.id : null);
+      if (targetId) {
+        await exec(db, `
+          UPDATE sites SET name = ?, code = ?, suffix = ?, email = ?, address = ?, latitude = ?, longitude = ?, active = ?
+          WHERE id = ?
+        `, [name, s.code || null, s.suffix || null, s.email || null, s.address || null, s.latitude || null, s.longitude || null, s.active === '0' || s.active === 0 ? 0 : 1, targetId]);
+        return { success: true, name };
+      }
+      await exec(db, `INSERT INTO sites (name, code, suffix, email, address, latitude, longitude, active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      , [name, s.code || null, s.suffix || null, s.email || null, s.address || null, s.latitude || null, s.longitude || null, s.active === '0' || s.active === 0 ? 0 : 1]);
+      return { success: true, name };
     }
 
     const u = args[0] || {};
@@ -3052,12 +3668,16 @@ const IMPLEMENTED = {
 
     return rows.map((r) => {
       const raw = r.movement_timestamp;
-      const d = raw ? new Date(String(raw).replace(' ', 'T')) : null;
+      const timestamp = raw ? String(raw).trim().replace(' ', 'T') : '';
+      const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp);
+      const d = timestamp ? new Date(hasTimezone ? timestamp : `${timestamp}Z`) : null;
       const iso = d && !isNaN(d.getTime()) ? d.toISOString() : null;
 
+      const movId = String(r.movement_id || '').trim();
+      const baseMovId = movId.replace(/-\d+$/, '');
       return {
-        movementId: String(r.movement_id || '').trim(),
-        timestamp: iso ? iso.slice(0, 19) : '',
+        movementId: movId,
+        timestamp: iso || '',
         dateStr: iso ? iso.slice(0, 10) : '',
         timeStr: iso ? iso.slice(11, 19) : '',
         itemGeo: String(r.geo || ''),
@@ -3073,7 +3693,7 @@ const IMPLEMENTED = {
         site: String(r.site || '').trim(),
         descEn: String(r.description || ''),
         descEs: String(r.description_es || ''),
-        pdfLink: hseMap[String(r.movement_id || '').trim()] || ''
+        pdfLink: hseMap[movId] || hseMap[baseMovId] || ''
       };
     });
   },
@@ -3149,7 +3769,7 @@ const IMPLEMENTED = {
       queryAll(db, `SELECT name FROM brands WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, email FROM suppliers WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, code FROM sites WHERE active = 1 ORDER BY name`),
-      queryAll(db, `SELECT name, symbol FROM currencies WHERE active = 1 ORDER BY name`),
+      queryAll(db, `SELECT name, code, symbol FROM currencies WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, email, site, suffix FROM sub_areas WHERE active = 1 ORDER BY name`)
     ]);
 
@@ -3159,7 +3779,7 @@ const IMPLEMENTED = {
       brands: brands.map((b) => b.name),
       suppliers: suppliers.map((s) => ({ name: s.name, email: s.email || '' })),
       sites: sites.map((s) => ({ name: s.name, email: '', suffix: s.code || '' })),
-      currencies: currencies.map((c) => ({ name: c.name, symbol: c.symbol || '' })),
+      currencies: currencies.map((c) => ({ name: c.name, code: c.code || '', symbol: c.symbol || '' })),
       subAreas: subAreas.map((s) => ({
         name: s.name, email: s.email || '', site: s.site || 'Workshop', suffix: s.suffix || ''
       }))
@@ -3324,7 +3944,8 @@ IMPLEMENTED.uploadQuoteAttachment = async function (db, args, user, r2) {
 IMPLEMENTED.getFuelHistory = async (db, args, user) => {
   const argObj = (args && args[0]) || {};
   const tankId = argObj.tank_id || argObj.tankId || (typeof args[0] === 'number' ? args[0] : null);
-  const elevated = user && (String(user.role).toLowerCase() === 'admin' || String(user.role).toLowerCase() === 'manager');
+  const roleLower = user && user.role ? String(user.role).trim().toLowerCase() : '';
+  const elevated = roleLower === 'admin' || roleLower === 'administrator' || roleLower.includes('admin') || roleLower === 'gm' || roleLower === 'manager' || roleLower === 'office';
   const userSite = user && user.site ? String(user.site).trim() : '';
 
   let query = `
@@ -3372,7 +3993,8 @@ IMPLEMENTED.getFuelHistory = async (db, args, user) => {
 IMPLEMENTED.getFuelBalance = async (db, args, user) => {
   const argObj = (args && args[0]) || {};
   const tankId = argObj.tank_id || argObj.tankId || (typeof args[0] === 'number' ? args[0] : null);
-  const elevated = user && (String(user.role).toLowerCase() === 'admin' || String(user.role).toLowerCase() === 'manager');
+  const roleLower = user && user.role ? String(user.role).trim().toLowerCase() : '';
+  const elevated = roleLower === 'admin' || roleLower === 'administrator' || roleLower.includes('admin') || roleLower === 'gm' || roleLower === 'manager' || roleLower === 'office';
   const userSite = user && user.site ? String(user.site).trim() : '';
 
   let bQuery = 'SELECT COALESCE(SUM(litros), 0) AS total FROM fuel_purchases';
@@ -3407,7 +4029,8 @@ IMPLEMENTED.getFuelBalance = async (db, args, user) => {
 IMPLEMENTED.getFuelPurchaseHistory = async (db, args, user) => {
   const argObj = (args && args[0]) || {};
   const tankId = argObj.tank_id || argObj.tankId || (typeof args[0] === 'number' ? args[0] : null);
-  const elevated = user && (String(user.role).toLowerCase() === 'admin' || String(user.role).toLowerCase() === 'manager');
+  const roleLower = user && user.role ? String(user.role).trim().toLowerCase() : '';
+  const elevated = roleLower === 'admin' || roleLower === 'administrator' || roleLower.includes('admin') || roleLower === 'gm' || roleLower === 'manager' || roleLower === 'office';
   const userSite = user && user.site ? String(user.site).trim() : '';
 
   let query = `
@@ -3445,6 +4068,7 @@ IMPLEMENTED.getFuelPurchaseHistory = async (db, args, user) => {
       litros: x.litros || 0,
       factura: x.factura || '',
       usuario: x.user_name || '',
+      tank_id: x.tank_id ?? null,
       tank_name: x.tank_name || ('Mochila ' + (x.tank_id || 1))
     };
   });
@@ -3548,6 +4172,7 @@ IMPLEMENTED.saveFuelPurchase = async (db, args, user) => {
           throw new Error('PDFDocument (pdfkit) library not loaded');
         }
 
+        let generatedPdfBuf = null;
         await new Promise((resolve, reject) => {
           const doc = new PDFDocument({ margin: 40, size: 'A4' });
           const chunks = [];
@@ -3638,34 +4263,30 @@ IMPLEMENTED.saveFuelPurchase = async (db, args, user) => {
             .text('Por medio de mi huella digital, confirmo la recepciÃ³n conforme de elementos de protecciÃ³n personal (EPP).', 40, workerTextY + 16, { align: 'center', width: 515 })
             .text('CONFORME LA LEY VIGENTE - ArtÃ­culo 184 del CÃ³digo del Trabajo, Ley NÂ°16.744 y D.S. NÂ°594.', 40, workerTextY + 28, { align: 'center', width: 515 });
 
-          doc.end();
           doc.on('end', () => {
-            const pdfBuf = Buffer.concat(chunks);
-            // Upload to R2
-            if (r2) {
-              r2.put(r2Key, pdfBuf, {
-                httpMetadata: {
-                  contentType: 'application/pdf',
-                  contentDisposition: `attachment; filename="${fileName}"`,
-                },
-              }).catch(err => console.error('[processPendingHSEPDFs] R2 upload error:', err.message));
-            }
-            // Store metadata in D1
-            try {
-              const stmt = db.prepare(`
-                INSERT INTO files (id, original_name, r2_key, content_type, size, category, uploaded_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-              `);
-              stmt.bind(fileId, fileName, r2Key, 'application/pdf', pdfBuf.length, 'hse-receipts', user ? user.userId : null).run().catch(e =>
-                console.warn('[processPendingHSEPDFs] D1 store error:', e.message)
-              );
-            } catch (e) {
-              console.warn('[processPendingHSEPDFs] Failed to store file metadata in D1:', e.message);
-            }
+            generatedPdfBuf = Buffer.concat(chunks);
             resolve();
           });
           doc.on('error', reject);
+          doc.end();
         });
+
+        // Upload to R2 (await so Workers never drop the upload before completion)
+        if (r2 && generatedPdfBuf) {
+          await r2.put(r2Key, generatedPdfBuf, {
+            httpMetadata: {
+              contentType: 'application/pdf',
+              contentDisposition: `attachment; filename="${fileName}"`,
+            },
+          });
+        }
+
+        // Store file metadata in D1 so GET /api/v1/files/:fileId/download can serve it
+        const fileStmt = await db.prepare(`
+          INSERT INTO files (id, original_name, r2_key, content_type, size, category, uploaded_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        await fileStmt.bind(fileId, fileName, r2Key, 'application/pdf', generatedPdfBuf ? generatedPdfBuf.length : 0, 'hse-receipts', user ? user.userId : null).run();
 
         // Update database with pdf_url and status = DONE
         await exec(db, `
@@ -3711,7 +4332,7 @@ router.post('/:fn', authenticateToken, async (req, res) => {
   try {
     if (Object.prototype.hasOwnProperty.call(IMPLEMENTED, fn)) {
       const db = req.app.locals.db;
-      const value = await IMPLEMENTED[fn](db, (req.body && req.body.args) || [], req.user, req.app.locals.r2);
+      const value = await IMPLEMENTED[fn](db, (req.body && req.body.args) || [], req.user, req.app.locals.r2, req.app.locals);
       return res.json(value);
     }
     if (KNOWN_UNIMPLEMENTED.has(fn)) {
@@ -3722,7 +4343,7 @@ router.post('/:fn', authenticateToken, async (req, res) => {
     return res.status(404).json({ status: 'error', message: `Unknown server function: ${fn}` });
   } catch (err) {
     console.error(`[legacy] ${fn} error:`, err);
-    res.status(500).json({ status: 'error', message: `Legacy function failed: ${fn}` });
+    res.status(500).json({ status: 'error', message: `Legacy function failed: ${fn}${err && err.message ? ' — ' + err.message : ''}` });
   }
 });
 

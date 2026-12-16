@@ -85,8 +85,15 @@
       </div>
     </div>
 
-    <div class="mb-3">
-        <input type="text" id="hiddenScanTrigger" class="form-control" data-i18n-placeholder="scanner_scan_here" placeholder="Scan here...">
+    <div class="mb-3 position-relative" id="scannerSearchWrap">
+      <div class="input-group">
+        <span class="input-group-text bg-white text-muted"><i class="bi bi-upc-scan"></i></span>
+        <input type="text" id="hiddenScanTrigger" class="form-control" autocomplete="off" data-i18n-placeholder="scanner_scan_here" placeholder="Scan barcode or search (Geo, P/N, description)...">
+        <button type="button" id="scannerClearInputBtn" class="btn btn-outline-secondary d-none" title="Clear" aria-label="Clear">
+          <i class="bi bi-x-lg"></i>
+        </button>
+      </div>
+      <div id="scannerSearchResults" class="list-group shadow d-none" role="listbox" aria-label="Search results"></div>
     </div>
 
     <div id="activeItemCard" class="card shadow mb-3 text-center p-3">
@@ -141,6 +148,19 @@
 
 <style>
   .duplicate-active { background-color: #fff3cd !important; border-color: #ffc107 !important; }
+  #scannerSearchResults {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 1050;
+    max-height: 280px;
+    overflow-y: auto;
+    margin-top: 2px;
+  }
+  .scanner-search-item { cursor: pointer; text-align: left; }
+  .scanner-search-item.active,
+  .scanner-search-item:hover { background-color: #e9f2ff; color: #212529; border-color: #b6d4fe; }
 
 
   <!-- Load JavaScript modules -->

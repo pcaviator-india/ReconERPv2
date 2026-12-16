@@ -181,12 +181,17 @@ window.initOpSphereReact = function() {
     var modalCamState = useState(null);
     var activeCamIndex = modalCamState[0], setActiveCamIndex = modalCamState[1];
 
-    useEffect(function() {
+    useEffect(async function() {
       if (typeof google !== 'undefined' && google.script && google.script.run) {
-        google.script.run
-          .withSuccessHandler(function(data) { setParsedData(parseHierarchyData(data)); setLoading(false); })
-          .withFailureHandler(function(err) { console.error("GAS Fetch error:", err); setParsedData(parseHierarchyData([])); setLoading(false); })
-          .opSphere_getHierarchy();
+        try {
+      const data = await RECON_API.opSphere_getHierarchy();
+      setParsedData(parseHierarchyData(data));
+      setLoading(false);
+    } catch (err) {
+      console.error("GAS Fetch error:", err);
+      setParsedData(parseHierarchyData([]));
+      setLoading(false);
+    }
       } else {
         setParsedData(parseHierarchyData([]));
         setLoading(false);

@@ -1,4 +1,4 @@
--- =================================================================
+﻿-- =================================================================
 -- SAFE NON-DESTRUCTIVE D1 MIGRATION
 -- Generated on: 2026-11-12T13:18:55.799Z
 -- NO DATA IS DELETED OR TRUNCATED OR OVERWRITTEN.
@@ -11,6 +11,8 @@ ALTER TABLE requisition_items ADD COLUMN original_quantity INTEGER DEFAULT 0;
 ALTER TABLE sites ADD COLUMN address TEXT;
 ALTER TABLE sites ADD COLUMN latitude REAL;
 ALTER TABLE sites ADD COLUMN longitude REAL;
+ALTER TABLE sites ADD COLUMN suffix TEXT;
+ALTER TABLE sub_areas ADD COLUMN suffix TEXT;
 
 -- 2. CREATE MISSING TABLES AND INDICES
 CREATE TABLE IF NOT EXISTS vehicles (
@@ -103,15 +105,15 @@ INSERT OR IGNORE INTO role_permissions (role_id, module_key, can_view, can_edit,
 INSERT OR IGNORE INTO role_permissions (role_id, module_key, can_view, can_edit, can_approve, site_scope) VALUES ('driver', 'fleet_map', 1, 0, 0, 'assigned');
 
 -- 5. UPDATE SITE COORDINATES AND ADDRESSES (PRESERVING ALL OTHER SITE DATA)
-UPDATE sites SET address = 'Faena MantoVerde, Chañaral, Región de Atacama', latitude = -26.5458, longitude = -70.2858 WHERE id = 4;
-UPDATE sites SET address = 'Proyecto Valeriano (Atex Resources), Región de Atacama', latitude = -28.45, longitude = -69.88 WHERE id = 5;
-UPDATE sites SET address = 'Proyecto Fénix Gold, Maricunga, Región de Atacama', latitude = -27.135, longitude = -69.34 WHERE id = 6;
-UPDATE sites SET address = 'Faena La Coipa, Franja Maricunga, Región de Atacama', latitude = -26.8286, longitude = -69.2486 WHERE id = 7;
-UPDATE sites SET address = 'Minera Centinela / Antucoya, Región de Antofagasta', latitude = -23.1167, longitude = -69.6 WHERE id = 8;
+UPDATE sites SET address = 'Faena MantoVerde, ChaÃ±aral, RegiÃ³n de Atacama', latitude = -26.5458, longitude = -70.2858 WHERE id = 4;
+UPDATE sites SET address = 'Proyecto Valeriano (Atex Resources), RegiÃ³n de Atacama', latitude = -28.45, longitude = -69.88 WHERE id = 5;
+UPDATE sites SET address = 'Proyecto FÃ©nix Gold, Maricunga, RegiÃ³n de Atacama', latitude = -27.135, longitude = -69.34 WHERE id = 6;
+UPDATE sites SET address = 'Faena La Coipa, Franja Maricunga, RegiÃ³n de Atacama', latitude = -26.8286, longitude = -69.2486 WHERE id = 7;
+UPDATE sites SET address = 'Minera Centinela / Antucoya, RegiÃ³n de Antofagasta', latitude = -23.1167, longitude = -69.6 WHERE id = 8;
 UPDATE sites SET address = 'Taller Central, Parque Industrial, La Serena, Coquimbo', latitude = -29.915, longitude = -71.248 WHERE id = 9;
 UPDATE sites SET address = 'Bodega Central, Av. Balmaceda 1234, La Serena, Coquimbo', latitude = -29.9027, longitude = -71.2519 WHERE id = 10;
-UPDATE sites SET address = 'Minera Cerro Bayo, Chile Chico, Región de Aysén', latitude = -46.54, longitude = -71.72 WHERE id = 11;
-UPDATE sites SET address = 'Planta Dos Amigos, Domeyko / Vallenar, Región de Atacama', latitude = -28.5708, longitude = -70.76 WHERE id = 12;
+UPDATE sites SET address = 'Minera Cerro Bayo, Chile Chico, RegiÃ³n de AysÃ©n', latitude = -46.54, longitude = -71.72 WHERE id = 11;
+UPDATE sites SET address = 'Planta Dos Amigos, Domeyko / Vallenar, RegiÃ³n de Atacama', latitude = -28.5708, longitude = -70.76 WHERE id = 12;
 
 -- 6. SEED VEHICLES TABLE WITH REGISTERED FLEET
 INSERT OR IGNORE INTO vehicles (id, vehicle_number, vehicle_type, license_plate, capacity_kg, is_active) VALUES (1, 'TRK-001', 'Truck', 'ABC-1234', 5000, 1);
@@ -182,3 +184,5 @@ INSERT OR IGNORE INTO vehicles (id, vehicle_number, vehicle_type, license_plate,
 INSERT OR IGNORE INTO vehicles (id, vehicle_number, vehicle_type, license_plate, capacity_kg, is_active) VALUES (66, 'VCBY-67', 'Vehicle', 'VCBY-67', NULL, 1);
 INSERT OR IGNORE INTO vehicles (id, vehicle_number, vehicle_type, license_plate, capacity_kg, is_active) VALUES (67, 'VFZG-14', 'Vehicle', 'VFZG-14', NULL, 1);
 INSERT OR IGNORE INTO vehicles (id, vehicle_number, vehicle_type, license_plate, capacity_kg, is_active) VALUES (68, 'WCYP-18', 'Vehicle', 'WCYP-18', NULL, 1);
+-- ADD quote_note column to quotes table for whole-quote notes
+ALTER TABLE quotes ADD COLUMN quote_note TEXT;

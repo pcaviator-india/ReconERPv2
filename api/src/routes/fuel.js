@@ -3,24 +3,71 @@ const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
 
 /**
- * Helper to check if user has manager or admin rights
+ * Helper to check if user has elevated role (admin, gm, manager)
  */
 function isElevated(user) {
   if (!user || !user.role) return false;
-  const r = String(user.role).toLowerCase();
-  return r === 'admin' || r === 'manager';
+  const r = String(user.role).trim().toLowerCase();
+  return r === 'admin' || r === 'administrator' || r.includes('admin') || r === 'gm' || r === 'manager';
+}
+
+/**
+ * Resolve dynamic role_permissions for module 'fuel' while preserving
+ * full access for admin/gm and safe fallback for legacy roles.
+ */
+async function resolveFuelAccess(db, user) {
+  const r = user && user.role ? String(user.role).trim().toLowerCase() : '';
+  const isAdminOrGm = r === 'admin' || r === 'administrator' || r.includes('admin') || r === 'gm';
+  const userSite = user && user.site ? String(user.site).trim() : '';
+
+  if (isAdminOrGm) {
+    return { canView: true, canEdit: true, allSites: true, canManageTanks: true, userSite };
+  }
+
+  const lookupRole = r === 'operator' ? 'user' : r;
+  try {
+    const stmt = await db.prepare(
+      'SELECT can_view, can_edit, site_scope FROM role_permissions WHERE role_id = ? AND module_key = ?'
+    );
+    const perm = await stmt.bind(lookupRole, 'fuel').first();
+    if (perm) {
+      const canView = Boolean(perm.can_view);
+      const canEdit = Boolean(perm.can_edit);
+      const allSites = perm.site_scope === 'all';
+      return {
+        canView,
+        canEdit,
+        allSites,
+        canManageTanks: r === 'manager' && canEdit,
+        userSite
+      };
+    }
+  } catch (err) {
+    console.warn('Fuel permission lookup fallback:', err.message);
+  }
+
+  const elevated = isElevated(user) || r === 'office';
+  return {
+    canView: true,
+    canEdit: true,
+    allSites: elevated,
+    canManageTanks: isElevated(user),
+    userSite
+  };
 }
 
 /**
  * GET /api/v1/fuel/tanks
  * Returns all mochilas (fuel tanks) with calculated balance and capacity.
- * Enforces site isolation: standard site users only see mochilas for their own site.
+ * Enforces permission and site isolation.
  */
 router.get('/tanks', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canView) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para ver Control de Combustible' });
+    }
     const { site } = req.query;
 
     let query = `
@@ -36,16 +83,14 @@ router.get('/tanks', authenticateToken, async (req, res) => {
     const whereClauses = [];
     const params = [];
 
-    if (!elevated) {
-      // Strictly enforce user's site
+    if (!access.allSites) {
+      // Strictly enforce user's assigned site
       whereClauses.push('t.site = ?');
-      params.push(userSite || 'Store');
+      params.push(access.userSite || 'Store');
       whereClauses.push('t.is_active = 1');
-    } else {
-      if (site) {
-        whereClauses.push('t.site = ?');
-        params.push(site);
-      }
+    } else if (site) {
+      whereClauses.push('t.site = ?');
+      params.push(site);
     }
 
     if (whereClauses.length > 0) {
@@ -72,7 +117,7 @@ router.get('/tanks', authenticateToken, async (req, res) => {
     res.json({
       status: 'success',
       data: tanks,
-      user_site: elevated ? null : userSite
+      user_site: access.allSites ? null : access.userSite
     });
   } catch (err) {
     console.error('Error fetching fuel tanks:', err);
@@ -82,15 +127,15 @@ router.get('/tanks', authenticateToken, async (req, res) => {
 
 /**
  * POST /api/v1/fuel/tanks
- * Creates a new mochila. Admin / Manager only.
+ * Creates a new mochila. Admin / GM / Manager only.
  */
 router.post('/tanks', authenticateToken, async (req, res) => {
   try {
-    if (!isElevated(req.user)) {
-      return res.status(403).json({ status: 'error', message: 'Admin or Manager access required to register Mochilas' });
-    }
-
     const db = req.app.locals.db;
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canManageTanks) {
+      return res.status(403).json({ status: 'error', message: 'Admin, GM, or Manager access required to register Mochilas' });
+    }
     const { site, tank_code, name, capacity_liters, fuel_type } = req.body;
 
     if (!site || !tank_code || !name) {
@@ -129,15 +174,15 @@ router.post('/tanks', authenticateToken, async (req, res) => {
 
 /**
  * PUT /api/v1/fuel/tanks/:id
- * Updates an existing mochila. Admin / Manager only.
+ * Updates an existing mochila. Admin / GM / Manager only.
  */
 router.put('/tanks/:id', authenticateToken, async (req, res) => {
   try {
-    if (!isElevated(req.user)) {
-      return res.status(403).json({ status: 'error', message: 'Admin or Manager access required to update Mochilas' });
-    }
-
     const db = req.app.locals.db;
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canManageTanks) {
+      return res.status(403).json({ status: 'error', message: 'Admin, GM, or Manager access required to update Mochilas' });
+    }
     const id = parseInt(req.params.id, 10);
     const { site, tank_code, name, capacity_liters, fuel_type, is_active } = req.body;
 
@@ -176,8 +221,10 @@ router.put('/tanks/:id', authenticateToken, async (req, res) => {
 router.get('/balance', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canView) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para ver balances de combustible' });
+    }
     const { tank_id, site } = req.query;
 
     let targetTankId = tank_id ? parseInt(tank_id, 10) : null;
@@ -187,7 +234,7 @@ router.get('/balance', authenticateToken, async (req, res) => {
       if (!tank) {
         return res.status(404).json({ status: 'error', message: 'Mochila no encontrada' });
       }
-      if (!elevated && tank.site !== userSite) {
+      if (!access.allSites && tank.site !== (access.userSite || 'Store')) {
         return res.status(403).json({ status: 'error', message: 'No tiene acceso a las mochilas de este sitio' });
       }
 
@@ -215,7 +262,7 @@ router.get('/balance', authenticateToken, async (req, res) => {
     }
 
     // Site-level balance
-    const targetSite = elevated ? (site || null) : userSite;
+    const targetSite = access.allSites ? (site || null) : (access.userSite || 'Store');
     let bQuery = 'SELECT COALESCE(SUM(litros), 0) AS total FROM fuel_purchases';
     let uQuery = 'SELECT COALESCE(SUM(liters), 0) AS total FROM fuel_entries';
     const params = [];
@@ -257,9 +304,19 @@ router.get('/balance', authenticateToken, async (req, res) => {
 router.get('/history', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canView) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para ver historial de combustible' });
+    }
     const { tank_id, site, limit = 100 } = req.query;
+    const parsedTankId = tank_id ? parseInt(tank_id, 10) : null;
+
+    if (parsedTankId && !access.allSites) {
+      const tank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE id = ?')).bind(parsedTankId).first();
+      if (tank && tank.site !== (access.userSite || 'Store')) {
+        return res.status(403).json({ status: 'error', message: 'No tiene acceso a las mochilas de este sitio' });
+      }
+    }
 
     let query = `
       SELECT e.id, e.tank_id, e.site, e.entry_date, e.proyecto, e.tipo_activo,
@@ -272,17 +329,17 @@ router.get('/history', authenticateToken, async (req, res) => {
     const whereClauses = [];
     const params = [];
 
-    if (!elevated) {
+    if (!access.allSites) {
       whereClauses.push('e.site = ?');
-      params.push(userSite || 'Store');
+      params.push(access.userSite || 'Store');
     } else if (site) {
       whereClauses.push('e.site = ?');
       params.push(site);
     }
 
-    if (tank_id) {
+    if (parsedTankId) {
       whereClauses.push('e.tank_id = ?');
-      params.push(parseInt(tank_id, 10));
+      params.push(parsedTankId);
     }
 
     if (whereClauses.length > 0) {
@@ -336,9 +393,19 @@ router.get('/history', authenticateToken, async (req, res) => {
 router.get('/purchases', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canView) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para ver compras de combustible' });
+    }
     const { tank_id, site, limit = 100 } = req.query;
+    const parsedTankId = tank_id ? parseInt(tank_id, 10) : null;
+
+    if (parsedTankId && !access.allSites) {
+      const tank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE id = ?')).bind(parsedTankId).first();
+      if (tank && tank.site !== (access.userSite || 'Store')) {
+        return res.status(403).json({ status: 'error', message: 'No tiene acceso a las mochilas de este sitio' });
+      }
+    }
 
     let query = `
       SELECT p.id, p.tank_id, p.site, p.purchase_date, p.proveedor, p.litros, p.factura, p.user_name,
@@ -350,17 +417,17 @@ router.get('/purchases', authenticateToken, async (req, res) => {
     const whereClauses = [];
     const params = [];
 
-    if (!elevated) {
+    if (!access.allSites) {
       whereClauses.push('p.site = ?');
-      params.push(userSite || 'Store');
+      params.push(access.userSite || 'Store');
     } else if (site) {
       whereClauses.push('p.site = ?');
       params.push(site);
     }
 
-    if (tank_id) {
+    if (parsedTankId) {
       whereClauses.push('p.tank_id = ?');
-      params.push(parseInt(tank_id, 10));
+      params.push(parsedTankId);
     }
 
     if (whereClauses.length > 0) {
@@ -388,7 +455,8 @@ router.get('/purchases', authenticateToken, async (req, res) => {
         x.factura || '',
         x.user_name || '',
         x.tank_name || ('Mochila ' + (x.tank_id || '1')),
-        x.id
+        x.id,
+        x.tank_id
       ];
     });
 
@@ -410,14 +478,16 @@ router.get('/purchases', authenticateToken, async (req, res) => {
 router.post('/entry', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canEdit) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para registrar dispensación de combustible' });
+    }
     const d = req.body || {};
 
     let targetTankId = parseInt(d.tank_id || d.tankId, 10);
     if (!targetTankId) {
       // Find default tank
-      const defTank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE site = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')).bind(elevated ? 'Store' : userSite).first();
+      const defTank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE site = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')).bind(access.allSites ? 'Store' : (access.userSite || 'Store')).first();
       targetTankId = defTank ? defTank.id : 1;
     }
 
@@ -427,7 +497,7 @@ router.post('/entry', authenticateToken, async (req, res) => {
       return res.status(404).json({ status: 'error', message: 'Mochila seleccionada no existe' });
     }
 
-    if (!elevated && tank.site !== userSite) {
+    if (!access.allSites && tank.site !== (access.userSite || 'Store')) {
       return res.status(403).json({ status: 'error', message: 'No tiene permiso para dispensar combustible desde esta mochila' });
     }
 
@@ -479,13 +549,15 @@ router.post('/entry', authenticateToken, async (req, res) => {
 router.post('/purchase', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const elevated = isElevated(req.user);
-    const userSite = req.user && req.user.site ? String(req.user.site).trim() : '';
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canEdit) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para registrar compras de combustible' });
+    }
     const d = req.body || {};
 
     let targetTankId = parseInt(d.tank_id || d.tankId, 10);
     if (!targetTankId) {
-      const defTank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE site = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')).bind(elevated ? 'Store' : userSite).first();
+      const defTank = await (await db.prepare('SELECT id, site FROM fuel_tanks WHERE site = ? AND is_active = 1 ORDER BY id ASC LIMIT 1')).bind(access.allSites ? 'Store' : (access.userSite || 'Store')).first();
       targetTankId = defTank ? defTank.id : 1;
     }
 
@@ -494,7 +566,7 @@ router.post('/purchase', authenticateToken, async (req, res) => {
       return res.status(404).json({ status: 'error', message: 'Mochila seleccionada no existe' });
     }
 
-    if (!elevated && tank.site !== userSite) {
+    if (!access.allSites && tank.site !== (access.userSite || 'Store')) {
       return res.status(403).json({ status: 'error', message: 'No tiene permiso para recibir combustible en esta mochila' });
     }
 
@@ -540,6 +612,10 @@ router.post('/purchase', authenticateToken, async (req, res) => {
 router.get('/last-odometer', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
+    const access = await resolveFuelAccess(db, req.user);
+    if (!access.canView) {
+      return res.status(403).json({ status: 'error', message: 'No tiene permiso para consultar combustible' });
+    }
     const assetId = String(req.query.asset_id || '').trim();
     if (!assetId) {
       return res.json({ status: 'success', lastKm: null });

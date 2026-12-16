@@ -123,31 +123,15 @@ router.get('/:fileId/download', authenticateToken, async (req, res) => {
         return res.status(404).json({ status: 'error', message: 'File not found in storage' });
       }
 
+      const contentType = (file.content_type || '').toLowerCase();
+      const isInline = contentType === 'application/pdf' ||
+        ['image/jpeg', 'image/png', 'image/webp'].includes(contentType);
       res.setHeader('Content-Type', file.content_type || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `attachment; filename="${file.original_name}"`);
+      res.setHeader('Content-Disposition', `${isInline ? 'inline' : 'attachment'}; filename="${file.original_name}"`);
       res.setHeader('Content-Length', object.size);
 
-      // Stream the R2 object body to the response
-      const reader = object.body.getReader();
-      const stream = new ReadableStream({
-        start(controller) {
-          function pump() {
-            reader.read().then(({ done, value }) => {
-              if (done) {
-                controller.close();
-                return;
-              }
-              controller.enqueue(value);
-              pump();
-            }).catch(err => {
-              controller.error(err);
-            });
-          }
-          pump();
-        }
-      });
-
-      return res.send(stream);
+      const buf = Buffer.from(await object.arrayBuffer());
+      return res.send(buf);
     }
 
     res.status(501).json({

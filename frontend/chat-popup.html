@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RECON ERP - Chat</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+  <style>
+    body { background: #f8f9fa; }
+    #chatMessages { background: #f8f9fa; overflow-y: auto; flex: 1 1 auto; min-height: 0; display: block; }
+    .msg-read-receipt { font-size: 0.65rem; margin-left: 4px; vertical-align: middle; }
+    .msg-read-receipt.sent { color: #adb5bd; }
+    .msg-read-receipt.read { color: #198754; }
+    .typing-bubble { display: inline-block; background: #e9ecef; border-radius: 12px; padding: 6px 10px; font-size: 0.9rem; color: #6c757d; max-width: 140px; }
+    .typing-bubble span { display: inline-block; width: 6px; height: 6px; background: #6c757d; border-radius: 50%; animation: typingDot 1.4s infinite both; margin: 0 1px; }
+    .typing-bubble span:nth-child(1) { animation-delay: 0s; }
+    .typing-bubble span:nth-child(2) { animation-delay: 0.2s; }
+    .typing-bubble span:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes typingDot { 0%, 100% { transform: translateY(0); opacity: 0.6; } 50% { transform: translateY(-4px); opacity: 1; } }
+    .msg-quote { font-size: 0.8rem; border-left: 3px solid #adb5bd; padding-left: 8px; margin-bottom: 4px; color: #6c757d; max-width: 100%; }
+    .msg-quote .msg-quote-author { font-weight: 600; color: #495057; }
+    .msg-quote.me .msg-quote-author { color: #ffffff; }
+    .msg-quote.me { border-left-color: #ffffff; color: rgba(255,255,255,0.85); }
+    .chat-pin-badge { font-size: 0.65rem; background: #ffc107; color: #000; border-radius: 8px; padding: 1px 6px; margin-left: 6px; vertical-align: middle; }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #adb5bd; margin-right: 4px; vertical-align: middle; }
+    .status-dot.online { background: #198754; box-shadow: 0 0 0 2px rgba(25,135,84,0.4); }
+    .chat-file-link { text-decoration: none; font-weight: 500; }
+    .chat-file-link.me { color: #ffffff !important; }
+    .chat-file-link.them { color: #0d6efd !important; }
+  </style>
+</head>
+<body>
+  <div class="container-fluid py-3">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h4 data-i18n="chat_title">Chat</h4>
+      <div class="d-flex align-items-center gap-2">
+        <button class="btn btn-outline-primary btn-sm" onclick="ChatModule.newConversation()" title="New chat">
+          <i class="bi bi-chat-square-plus"></i> <span data-i18n="chat_new_chat">New chat</span>
+        </button>
+        <button class="btn btn-outline-primary btn-sm" onclick="ChatModule.createGroup()" title="New group">
+          <i class="bi bi-people-fill"></i> <span data-i18n="chat_new_group">New group</span>
+        </button>
+        <button class="btn btn-outline-secondary btn-sm" onclick="ChatModule.loadConversations()" title="Refresh">
+          <i class="bi bi-arrow-clockwise"></i>
+        </button>
+        <button class="btn btn-outline-danger btn-sm" onclick="window.close()" title="Close">
+          <i class="bi bi-x"></i> <span data-i18n="chat_cancel">Close</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="row g-0 h-100">
+      <!-- Conversations List -->
+      <div class="col-md-4 border-end" style="height: calc(100vh - 110px); overflow-y: auto;">
+        <div class="card border-0 shadow-sm h-100">
+          <div class="card-body p-2">
+            <div class="position-relative" style="max-width: 100%;">
+              <input type="text" id="chatNewConvInput" class="form-control form-control-sm" placeholder="Search user by name, ID or email..." oninput="ChatModule.onUserSearchInput(this.value)">
+              <div id="chatUserSearchResults" class="dropdown-menu position-absolute w-100" style="display: none; z-index: 1050; max-height: 300px; overflow-y: auto;"></div>
+            </div>
+            <div class="d-flex gap-1 mt-2">
+              <button class="btn btn-outline-primary btn-sm flex-fill" onclick="ChatModule.setConvFilter('all')" id="chatFilterAll" data-i18n="chat_filter_all">All</button>
+              <button class="btn btn-outline-primary btn-sm flex-fill" onclick="ChatModule.setConvFilter('direct')" id="chatFilterDirect" data-i18n="chat_filter_direct">Direct</button>
+              <button class="btn btn-outline-primary btn-sm flex-fill" onclick="ChatModule.setConvFilter('group')" id="chatFilterGroup" data-i18n="chat_filter_group">Groups</button>
+            </div>
+            <div class="list-group list-group-flush mt-2" id="chatConvList">
+              <div class="text-center p-3 text-muted" id="chatConvEmpty">
+                <i class="bi bi-chat display-4 mb-2"></i><br>
+                <span data-i18n="chat_no_conv">No conversations</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Messages Area -->
+      <div class="col-md-8 d-flex flex-column" style="height: calc(100vh - 110px);">
+        <div class="card border-0 shadow-sm flex-grow-1 d-flex flex-column" style="min-height: 0;">
+          <div class="card-header bg-white border-bottom" id="chatHeader" style="flex-shrink: 0;">
+            <div class="d-flex justify-content-between align-items-center">
+              <h6 class="mb-0" id="chatConvTitle">Select a conversation</h6>
+              <div id="chatConvStatus" class="text-muted small"></div>
+            </div>
+          </div>
+          <div id="chatMessages" style="background: #f8f9fa; overflow-y: auto; flex: 1 1 auto; min-height: 0; display: block;">
+            <div id="chatMessagesList" style="padding-bottom: 100px;">
+              <div class="text-center text-muted mt-4 w-100">
+                <i class="bi bi-chat-dots display-4 mb-2"></i><br>
+                <span data-i18n="chat_select">Select a conversation to start messaging</span>
+              </div>
+            </div>
+            <div id="chatTypingIndicator" class="text-start mb-2 p-3" style="display:none;">
+              <span id="chatTypingText" class="text-muted small fst-italic"></span>
+            </div>
+          </div>
+          <div class="card-footer bg-white border-top">
+            <div class="input-group">
+              <input type="text" id="chatInput" class="form-control" placeholder="Type a message..." onkeypress="if(event.key==='Enter') ChatModule.sendMessage()" oninput="ChatModule.onInputChange()">
+              <button type="button" class="btn btn-outline-secondary" id="chatAttachBtn" onclick="ChatModule.openFilePicker()" title="Attach file">
+                <i class="bi bi-paperclip"></i>
+              </button>
+              <input type="file" id="chatFileInput" style="display:none;" multiple onchange="ChatModule.onFileSelected(this.files)">
+              <button class="btn btn-success" id="chatSendBtn" onclick="ChatModule.sendMessage()" disabled>
+                <i class="bi bi-send"></i>
+              </button>
+            </div>
+            <div class="mt-2" id="chatParticipants"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quote reply banner -->
+  <div id="chatReplyBanner" class="alert alert-light border d-none mt-2" style="display:none;">
+    <div class="d-flex justify-content-between align-items-center small">
+      <div>
+        <strong>Replying to</strong>
+        <span id="chatReplyBannerAuthor" class="text-muted"></span>
+        <span id="chatReplyBannerText" class="text-truncate" style="max-width: 200px; display:inline-block;"></span>
+      </div>
+      <button class="btn btn-link text-danger p-0" onclick="ChatModule.cancelReply()" title="Cancel reply">
+        <i class="bi bi-x"></i>
+      </button>
+    </div>
+  </div>
+
+  <!-- User selection modal -->
+  <div class="modal fade" id="chatUserSelectionModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="chatUserSelectionTitle">Select user</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <input type="text" id="chatUserSelectionSearch" class="form-control form-control-sm" placeholder="Search users..." oninput="ChatModule.renderUserSelectionList()">
+          </div>
+          <div id="chatUserSelectionGroupFields" style="display:none;">
+            <div class="mb-3">
+              <label class="form-label small">Group name</label>
+              <input type="text" id="chatGroupNameInput" class="form-control form-control-sm" placeholder="Enter group name">
+            </div>
+            <div class="mb-3">
+              <label class="form-label small">Group description (optional)</label>
+              <input type="text" id="chatGroupDescInput" class="form-control form-control-sm" placeholder="Enter group description">
+            </div>
+          </div>
+          <div id="chatUserSelectionList" style="max-height: 400px; overflow-y: auto;"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="chat_cancel">Cancel</button>
+          <button type="button" class="btn btn-success" id="chatUserSelectionDone" onclick="ChatModule.confirmUserSelection()" data-i18n="chat_done" disabled>Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Group settings modal -->
+  <div class="modal fade" id="chatGroupSettingsModal" tabindex="-1" aria-hidden="true"></div>
+
+  <!-- Attachment source picker modal -->
+  <div class="modal fade" id="chatAttachSourceModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" data-i18n="chat_attach_title">Attach file</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="text-muted small mb-3" data-i18n="chat_attach_choose">Choose how to attach:</div>
+          <button class="btn btn-outline-primary w-100 mb-2" onclick="ChatModule.pickAttachmentSource('local')">
+            <i class="bi bi-upload me-2"></i><span data-i18n="chat_attach_upload">Upload from PC</span>
+          </button>
+          <button class="btn btn-outline-secondary w-100 mb-2" onclick="ChatModule.pickAttachmentSource('system')">
+            <i class="bi bi-folder2-open me-2"></i><span data-i18n="chat_attach_system">Find from system</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- System file browser modal -->
+  <div class="modal fade" id="chatSystemFileModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title" id="chatSystemFileTitle" data-i18n="chat_system_files">System files</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row mb-3">
+            <div class="col-md-4">
+              <label class="form-label small" data-i18n="chat_file_type">File type</label>
+              <select id="chatSystemFileType" class="form-select form-select-sm" onchange="ChatModule.loadSystemFiles()">
+                <option value="all">All files</option>
+                <option value="requisition">Requisitions</option>
+                <option value="quote">Quotes</option>
+                <option value="purchase-order">Purchase Orders</option>
+                <option value="supplier-quote">Supplier Quotes</option>
+                <option value="invoice">Invoices</option>
+                <option value="image">Images</option>
+                <option value="document">Documents</option>
+              </select>
+            </div>
+            <div class="col-md-8">
+              <label class="form-label small" data-i18n="chat_search_files">Search files</label>
+              <input type="text" id="chatSystemFileSearch" class="form-control form-control-sm" placeholder="Search by name..." oninput="ChatModule.loadSystemFiles()">
+            </div>
+          </div>
+          <div class="table-responsive" style="max-height: 400px; overflow-y: auto;">
+            <table class="table table-sm table-hover" id="chatSystemFileTable">
+              <thead>
+                <tr>
+                  <th data-i18n="chat_file_name">File name</th>
+                  <th data-i18n="chat_file_type">Type</th>
+                  <th data-i18n="chat_file_source">Source</th>
+                  <th data-i18n="chat_file_date">Date</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="chatSystemFileBody"></tbody>
+            </table>
+          </div>
+          <div id="chatSystemFileEmpty" class="text-center text-muted py-3" style="display:none;">
+            <i class="bi bi-folder"></i><br><span data-i18n="chat_no_files">No files found</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="chat_cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <script src="api.js?v=28"></script>
+  <script src="js/i18n.js"></script>
+  <script src="js/ChatJS.js?v=3"></script>
+  <script>
+    // Initialize i18n (default to English for popup)
+    function applyTranslations() {
+      document.querySelectorAll('[data-i18n]').forEach(function(el) {
+        const key = el.getAttribute('data-i18n');
+        if (window.translations && window.translations.en && window.translations.en[key] !== undefined) {
+          el.textContent = window.translations.en[key];
+        }
+      });
+    }
+
+    window.addEventListener('recon-auth-expired', function () {
+      if (window.RECON_API && typeof RECON_API.clearSessionStorage === 'function') {
+        RECON_API.clearSessionStorage();
+      }
+      window.location.replace('login.html?reason=expired');
+    });
+
+    // Initialize chat when DOM is ready (ChatJS.js also auto-inits on DOM ready,
+    // so we only apply translations here to avoid double init causing duplicate list items)
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () {
+        applyTranslations();
+      });
+    } else {
+      applyTranslations();
+    }
+  </script>
+</body>
+</html>

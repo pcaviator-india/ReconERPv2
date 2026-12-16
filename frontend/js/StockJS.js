@@ -3,8 +3,10 @@ var StockModule = (function() {
   let allStock = [];
 
   function loadStockData() {
-    google.script.run
-      .withSuccessHandler(function(data) {
+    (async function () {
+      try {
+        const stockRes = await RECON_API.getFullStockData();
+        const data = Array.isArray(stockRes) ? stockRes : (stockRes && stockRes.data ? stockRes.data : []);
         allStock = data || [];
 
         // 1. Populate full location options for admins first
@@ -25,12 +27,31 @@ var StockModule = (function() {
         // 4. Render tables and summary cards using the correctly scoped data
         renderStockTable(allStock);
         renderSummaryCards(allStock);
-      })
-      .withFailureHandler(function(err) {
-        console.error(err);
-        Swal.fire(i18n("msg_error"), i18n("msg_sys_error"), "error");
-      })
-      .getFullStockData();
+      } catch (err) {
+        console.error("[StockJS] getFullStockData failed:", err);
+        // Fallback to legacy gas-shim path
+        google.script.run
+          .withSuccessHandler(function(data) {
+          allStock = data || [];
+          populateLocationOptions();
+          if (window.currentUser && window.currentUser.site) {
+          window.applySiteLock("locationFilter", window.currentUser.site);
+          const userSite = window.currentUser.site.toLowerCase();
+          allStock = allStock.filter(item => {
+          const itemLocation = (item.LocationID || item.location || "").toLowerCase();
+          return itemLocation === userSite;
+          });
+          }
+          renderStockTable(allStock);
+          renderSummaryCards(allStock);
+          })
+          .withFailureHandler(function(err) {
+          console.error(err);
+          Swal.fire(i18n("msg_error"), i18n("msg_sys_error"), "error");
+          })
+          .getFullStockData();
+      }
+    })();
 }
 
   // Helper to find product details from window.fullInventory cache

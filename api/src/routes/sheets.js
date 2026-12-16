@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const router = express.Router();
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requirePermission } = require('../middleware/auth');
 const { SheetsClient } = require('../sheets/sheets-client');
 const { Importer } = require('../sheets/importer');
 const cfg = require('../sheets/sheets-config');
@@ -56,6 +56,16 @@ async function saveMapping(db, sheetKey, mapping) {
 }
 function clientEnv(conn) {
   return { ...process.env, GOOGLE_SHEET_ID: conn.sheetId, GOOGLE_APPLICATION_CREDENTIALS: conn.credPath };
+}
+
+function requireProductEditForSheet(sheetField, protectMissingSheet = false) {
+  const checkProductEdit = requirePermission('products', 'edit');
+  return (req, res, next) => {
+    const sheet = req.body && req.body[sheetField];
+    if (sheet && sheet !== 'master') return next();
+    if (!sheet && !protectMissingSheet) return next();
+    return checkProductEdit(req, res, next);
+  };
 }
 
 /**
@@ -221,7 +231,7 @@ router.post('/paste-preview', authenticateToken, async (req, res) => {
  * Body: { sheet: "<config-key>" (REQUIRED), text: "<pasted TSV/CSV>" }
  * Real import from pasted text — call ONLY after user confirms the preview.
  */
-router.post('/paste-import', authenticateToken, async (req, res) => {
+router.post('/paste-import', authenticateToken, requireProductEditForSheet('sheet'), async (req, res) => {
   try {
     const db = req.app.locals.db;
     const { sheet, text, columnMap, hasHeaderRow } = req.body || {};
@@ -284,7 +294,7 @@ router.get('/status', authenticateToken, async (req, res) => {
  * Body: { sheet?: "<config-key>" } — omit to import ALL sheets.
  * Reads from Google Sheets API v4 (service account) and upserts into SQLite/D1.
  */
-router.post('/import', authenticateToken, async (req, res) => {
+router.post('/import', authenticateToken, requireProductEditForSheet('sheet', true), async (req, res) => {
   try {
     const db = req.app.locals.db;
     const conn = await getConnection(db);
@@ -439,10 +449,10 @@ async function executeBatchChunks(db, statements, chunkSize = 50) {
  * Body: { sheetId, sheetKey, mapping }
  * Fetches full remote tab, transforms rows, and batch-upserts into Cloudflare D1.
  */
-router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
+router.post('/sync-remote-tab', authenticateToken, requireProductEditForSheet('sheetKey'), async (req, res) => {
   try {
     const db = req.app.locals.db;
-    const { sheetId, sheetKey, mapping } = req.body || {};
+    const { sheetId, sheetKey, mapping, offset, limit } = req.body || {};
     if (!sheetId || !sheetKey) {
       return res.status(400).json({ status: 'error', message: 'sheetId and sheetKey are required' });
     }
@@ -460,7 +470,6 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
 
     const text = await response.text();
     const { headers, rows } = parseCSV(text);
-    console.error('[QUOTES SYNC DEBUG] Sheet headers:', JSON.stringify(headers));
 
     // Fallback: if fetched headers have empty values, use expected headers from config
     const configKey = cfg.gasKeyForSheet(def.gasSheet);
@@ -476,13 +485,31 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
       }
     }
 
-    console.error('[QUOTES SYNC DEBUG] Headers after fallback:', JSON.stringify(headers));
-
     if (!headers.length || !rows.length) {
-      return res.json({ status: 'success', data: { synced: 0, message: 'Tab has no data rows' } });
+      return res.json({ status: 'success', data: { synced: 0, totalRows: 0, importedRecords: 0, message: 'Tab has no data rows' } });
     }
 
-    const transformed = transformRows(sheetKey, headers, rows, mapping || {});
+    const startIdx = Number.isFinite(Number(offset)) && Number(offset) > 0 ? Math.floor(Number(offset)) : 0;
+    const batchLimit = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 0;
+    const rowsToProcess = (!def.isSplit && batchLimit > 0)
+      ? rows.slice(startIdx, startIdx + batchLimit)
+      : rows;
+
+    if (!rowsToProcess.length) {
+      return res.json({
+        status: 'success',
+        data: {
+          sheetKey,
+          totalRows: rows.length,
+          processedRows: 0,
+          recordsTransformed: 0,
+          importedRecords: 0,
+          statementsExecuted: 0
+        }
+      });
+    }
+
+    const transformed = transformRows(sheetKey, headers, rowsToProcess, mapping || {});
     const stmts = [];
     let directStatementsExecuted = 0;
 
@@ -845,7 +872,31 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
       }
     } else if (sheetKey === 'master') {
       const productRows = (transformed.records || []).filter(r => r.geo);
-      const masterBatchSize = 40;
+      // Preload reference lookup maps once instead of 4 correlated SELECT subqueries per row
+      const loadRefMap = async (table) => {
+        const map = new Map();
+        try {
+          const resRef = await (await db.prepare(`SELECT id, name FROM ${table}`)).all();
+          for (const row of resRef.results || resRef || []) {
+            if (row.name) map.set(String(row.name).trim().toLowerCase(), row.id);
+          }
+        } catch (e) { /* table may not exist */ }
+        return map;
+      };
+      const [catMap, subCatMap, brandMap, supMap] = await Promise.all([
+        loadRefMap('categories'),
+        loadRefMap('sub_categories'),
+        loadRefMap('brands'),
+        loadRefMap('suppliers'),
+      ]);
+      const lookupRef = (map, val) => {
+        if (!val) return null;
+        const id = map.get(String(val).trim().toLowerCase());
+        return id !== undefined ? id : null;
+      };
+
+      // D1 allows max 100 bound parameters per query: 15 params/row -> max 6 rows/statement (90 params)
+      const masterBatchSize = 6;
       const productSql = `
         INSERT INTO products (
           geo, pn, name, description, description_es,
@@ -870,28 +921,26 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
           is_active = excluded.is_active,
           updated_at = CURRENT_TIMESTAMP
       `;
+      const rowPlaceholder = '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)';
 
       for (let i = 0; i < productRows.length; i += masterBatchSize) {
         const batch = productRows.slice(i, i + masterBatchSize);
         const values = [];
         const params = [];
 
-        batch.forEach(r => {
-          values.push(`(
-            ?, ?, ?, ?, ?,
-            (SELECT id FROM categories WHERE lower(name) = lower(?)),
-            (SELECT id FROM sub_categories WHERE lower(name) = lower(?)),
-            (SELECT id FROM brands WHERE lower(name) = lower(?)),
-            (SELECT id FROM suppliers WHERE lower(name) = lower(?)),
-            ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
-          )`);
+        for (let j = 0; j < batch.length; j++) {
+          const r = batch[j];
+          values.push(rowPlaceholder);
           params.push(
             r.geo, r.pn || '', r.name || '', r.description || '', r.description_es || '',
-            r.category || '', r.subCategory || '', r.brand || '', r.supplier || '',
+            lookupRef(catMap, r.category),
+            lookupRef(subCatMap, r.subCategory),
+            lookupRef(brandMap, r.brand),
+            lookupRef(supMap, r.supplier),
             r.unit || '', r.cost || 0, r.min_qty || 0, r.max_qty || 0,
-            r.eta || '', r.is_active === undefined || r.is_active === '' ? 1 : r.is_active
+            r.eta || '', (r.is_active != null && r.is_active !== '') ? r.is_active : 1
           );
-        });
+        }
 
         stmts.push((await db.prepare(productSql.replace('%VALUES%', values.join(', ')))).bind(...params));
       }
@@ -1199,6 +1248,31 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
           ));
         }
       }
+    } else if (sheetKey === 'sub_areas') {
+      for (const r of transformed.records || []) {
+        if (!r.name) continue;
+        const existing = await (await db.prepare(
+          'SELECT id FROM sub_areas WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1'
+        )).bind(r.name).first();
+        if (existing) {
+          const update = await db.prepare(`
+            UPDATE sub_areas
+            SET email = ?, site = ?, suffix = ?, active = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `);
+          stmts.push(update.bind(
+            r.email || null, r.site || 'Workshop', r.suffix || null, r.active != null ? r.active : 1, existing.id
+          ));
+        } else {
+          const stmt = await db.prepare(`
+            INSERT INTO sub_areas (name, email, site, suffix, active)
+            VALUES (?, ?, ?, ?, ?)
+          `);
+          stmts.push(stmt.bind(
+            r.name || null, r.email || null, r.site || 'Workshop', r.suffix || null, r.active != null ? r.active : 1
+          ));
+        }
+      }
     } else if (sheetKey === 'minMax') {
       for (const r of transformed.records || []) {
         if (!r.site || !r.geo_code) continue;
@@ -1210,6 +1284,33 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
           r.site, r.geo_code, r.min_qty || 0, r.max_qty || 0,
           r.last_updated || new Date().toISOString(), r.updated_by || 'System'
         ));
+      }
+    } else if (sheetKey === 'labels') {
+      for (const r of transformed.records || []) {
+        if (!r.id) continue;
+        const existing = await (await db.prepare(
+          'SELECT id FROM labels WHERE id = ? LIMIT 1'
+        )).bind(r.id).first();
+        if (existing) {
+          const update = await db.prepare(`
+            UPDATE labels
+            SET name = ?, template_data = ?, canvas_width = ?, canvas_height = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `);
+          stmts.push(update.bind(
+            r.name || null, r.template_data || null,
+            r.canvas_width || null, r.canvas_height || null, existing.id
+          ));
+        } else {
+          const stmt = await db.prepare(`
+            INSERT INTO labels (id, name, template_data, canvas_width, canvas_height)
+            VALUES (?, ?, ?, ?, ?)
+          `);
+          stmts.push(stmt.bind(
+            r.id || null, r.name || null, r.template_data || null,
+            r.canvas_width || null, r.canvas_height || null
+          ));
+        }
       }
     } else if (sheetKey === 'quoteLog') {
       for (const r of transformed.records || []) {
@@ -1251,11 +1352,24 @@ router.post('/sync-remote-tab', authenticateToken, async (req, res) => {
       }
     }
 
+    const recordCount = (transformed.records || []).length;
+    const childCount = transformed.isSplit
+      ? (transformed.records || []).reduce((sum, rec) => sum + ((rec.children || []).length), 0)
+      : 0;
+
     res.json({
       status: 'success',
       data: {
         sheetKey,
-        recordsTransformed: transformed.isSplit ? (transformed.records || []).length : (transformed.records || []).length,
+        sheetName: def.gasSheet,
+        isSplit: Boolean(transformed.isSplit),
+        totalRows: rows.length,
+        processedRows: rowsToProcess.length,
+        totalRowsProcessed: rowsToProcess.length,
+        recordsTransformed: recordCount,
+        importedRecords: recordCount,
+        importedParents: transformed.isSplit ? recordCount : 0,
+        importedChildren: childCount,
         statementsExecuted: executedCount,
         debug: {
           sheetHeaders: headers,

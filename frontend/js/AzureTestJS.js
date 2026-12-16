@@ -63,28 +63,29 @@ function resetSendUi() {
 
     setSendLoading(true);
 
-    google.script.run
-      .withSuccessHandler(function(response) {
+    (async function () {
+      try {
+        setSendLoading(true);
+        const response = await RECON_API.testSendEmailViaGraph({
+          to: to,
+          subject: subject,
+          body: body,
+          currentUserEmail: currentUserEmail,
+          cc: [],
+          bcc: []
+        });
         setSendLoading(false);
         renderSendResult(response || {});
         if (response && response.success) {
-          alert('Graph send test succeeded.');
+          alert("Graph send test succeeded.");
         } else {
-          alert('Graph send test failed: ' + ((response && response.error) || 'Unknown error'));
+          alert("Graph send test failed: " + ((response && response.error) || "Unknown error"));
         }
-      })
-      .withFailureHandler(function(err) {
+      } catch (err) {
         setSendLoading(false);
-        alert('Critical connection failure: ' + err.message);
-      })
-      .testSendEmailViaGraph({
-        to: to,
-        subject: subject,
-        body: body,
-        currentUserEmail: currentUserEmail,
-        cc: [],
-        bcc: []
-      });
+        alert("Critical connection failure: " + err.message);
+      }
+    })();
   }
 
   function loadLastEmail() {
@@ -105,29 +106,29 @@ function resetSendUi() {
     resultCard.classList.add('hidden');
 
     // Call the background Google Apps Script function asynchronously
-    google.script.run
-      .withSuccessHandler(function(response) {
-        // UI Feedback: Reset loading state
+    (async function () {
+      try {
         fetchBtn.disabled = false;
-        fetchBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-        statusMessage.classList.add('hidden');
+        fetchBtn.classList.remove("opacity-50", "cursor-not-allowed");
+        statusMessage.classList.add("hidden");
+
+        const response = await RECON_API.getUiLastReceivedEmail(email);
 
         if (response.success) {
-          document.getElementById('emailSubject').innerText = response.subject;
-          document.getElementById('emailFrom').innerText = response.from;
-          document.getElementById('emailTime').innerText = response.receivedAt;
-          resultCard.classList.remove('hidden');
+          document.getElementById("emailSubject").innerText = response.subject;
+          document.getElementById("emailFrom").innerText = response.from;
+          document.getElementById("emailTime").innerText = response.receivedAt;
+          resultCard.classList.remove("hidden");
         } else {
-          alert('Error: ' + response.error);
+          alert("Error: " + response.error);
         }
-      })
-      .withFailureHandler(function(err) {
+      } catch (err) {
         fetchBtn.disabled = false;
-        fetchBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-        statusMessage.classList.add('hidden');
-        alert('Critical connection failure: ' + err.message);
-      })
-      .getUiLastReceivedEmail(email); // Pass user input to backend
+        fetchBtn.classList.remove("opacity-50", "cursor-not-allowed");
+        statusMessage.classList.add("hidden");
+        alert("Critical connection failure: " + err.message);
+      }
+    })(); // Pass user input to backend
   }
 
   // ============================================================
@@ -204,18 +205,18 @@ function resetSendUi() {
     if (status) status.classList.remove('hidden');
     if (card) card.classList.add('hidden');
 
-    google.script.run
-      .withSuccessHandler(function (report) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
+    (async function () {
+      try {
+        const report = await RECON_API.testMailReadWriteCapability(mailbox);
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
         renderReadWriteResult(report || {});
-      })
-      .withFailureHandler(function (err) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
-        alert('Critical connection failure: ' + ((err && err.message) ? err.message : err));
-      })
-      .testMailReadWriteCapability(mailbox);
+      } catch (err) {
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
+        alert("Critical connection failure: " + ((err && err.message) ? err.message : err));
+      }
+    })();
   }
 
   // ============================================================
@@ -280,19 +281,19 @@ function resetSendUi() {
     if (status) { status.innerText = 'Sending seed...'; status.classList.remove('hidden'); }
     if (card) card.classList.add('hidden');
 
-    google.script.run
-      .withSuccessHandler(function (report) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
+    (async function () {
+      try {
+        const report = await RECON_API.testSendThreadSeed({ mailbox: ctx.mailbox, sender: ctx.sender });
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
         renderThreadResult(report || {});
         if (report && report.threadTag && tagInput) tagInput.value = report.threadTag;
-      })
-      .withFailureHandler(function (err) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
-        alert('Critical connection failure: ' + ((err && err.message) ? err.message : err));
-      })
-      .testSendThreadSeed({ mailbox: ctx.mailbox, sender: ctx.sender });
+      } catch (err) {
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
+        alert("Critical connection failure: " + ((err && err.message) ? err.message : err));
+      }
+    })();
   }
 
   function runThreadReply() {
@@ -309,18 +310,18 @@ function resetSendUi() {
     if (status) { status.innerText = 'Finding seed, replying, verifying... (takes ~1 min)'; status.classList.remove('hidden'); }
     if (card) card.classList.add('hidden');
 
-    google.script.run
-      .withSuccessHandler(function (report) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
+    (async function () {
+      try {
+        const report = await RECON_API.testSendThreadReply({ mailbox: ctx.mailbox, sender: ctx.sender, threadTag: tag });
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
         renderThreadResult(report || {});
-      })
-      .withFailureHandler(function (err) {
-        if (btn) { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
-        if (status) status.classList.add('hidden');
-        alert('Critical connection failure: ' + ((err && err.message) ? err.message : err));
-      })
-      .testSendThreadReply({ mailbox: ctx.mailbox, sender: ctx.sender, threadTag: tag });
+      } catch (err) {
+        if (btn) { btn.disabled = false; btn.classList.remove("opacity-50", "cursor-not-allowed"); }
+        if (status) status.classList.add("hidden");
+        alert("Critical connection failure: " + ((err && err.message) ? err.message : err));
+      }
+    })();
   }
 
   (function prefillThreadMailbox() {

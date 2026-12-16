@@ -675,7 +675,7 @@ window.refreshLiveStock = function() {
 // Data source: getValidationData() -> Validation sheet Col V (SubArea) /
 // Col W (Emails SubArea). SubAreas belong to the Workshop site.
 // ============================================
-window.updateSubAreaDropdown = function() {
+window.updateSubAreaDropdown = function(selectedSubArea) {
   const wrap = document.getElementById('subAreaWrap');
   const sel = document.getElementById('subAreaSelect');
   const siteSelect = document.getElementById('siteSelect');
@@ -707,7 +707,7 @@ window.updateSubAreaDropdown = function() {
       .join('');
     sel.innerHTML = `<option value="" data-i18n="sub_area_placeholder">-- Select Sub Area --</option>` + options;
     wrap.classList.remove('d-none');
-    sel.value = '';
+    sel.value = selectedSubArea || '';
     const numberInput = document.getElementById('subAreaNumberInput');
     if (numberInput) numberInput.value = '';
   };
@@ -841,6 +841,63 @@ window.getSolicitedBy = function(user) {
 window.isWorkshopSite = function() {
   const siteSelect = document.getElementById('siteSelect');
   return siteSelect ? String(siteSelect.value || '').trim().toLowerCase() === 'workshop' : false;
+};
+
+// Computes per-row Min/Max status and warning markup for a cart item.
+function getCartRowMinMaxState(geo, qty) {
+  const belowMin = window.isBelowMin ? window.isBelowMin(geo, qty) : false;
+  const beyondMax = window.isBeyondMax ? window.isBeyondMax(geo, qty) : false;
+  const rowClass = beyondMax ? 'table-danger' : (belowMin ? 'table-warning' : '');
+  const warningIcon = beyondMax
+    ? ' <i class="bi bi-exclamation-octagon-fill text-danger" title="' + (getI18nText('minmax_beyond_max_title') || 'Exceeds Maximum') + '"></i>'
+    : (belowMin ? ' <i class="bi bi-exclamation-triangle text-warning" title="' + getI18nText('minmax_below_min_warn') + '"></i>' : '');
+  const overMaxBadge = beyondMax
+    ? ' <span class="badge bg-danger ms-1" style="font-size:9px">OVER MAX</span>'
+    : '';
+  return { rowClass, warningIcon, overMaxBadge };
+}
+
+// Updates Min/Max styling and badges for a single cart row without stealing input focus.
+window.syncCartRowMinMaxUI = function(idx) {
+  const c = window.cart && window.cart[idx];
+  if (!c) return;
+  const state = getCartRowMinMaxState(c.geo, c.qty);
+  const row = document.getElementById('cartRow_' + idx);
+  if (row) {
+    row.classList.remove('table-danger', 'table-warning');
+    if (state.rowClass) row.classList.add(state.rowClass);
+  }
+  const warnEl = document.getElementById('cartWarn_' + idx);
+  if (warnEl) warnEl.innerHTML = state.warningIcon;
+  const overEl = document.getElementById('cartOverMax_' + idx);
+  if (overEl) overEl.innerHTML = state.overMaxBadge;
+};
+
+// Updates one cart row's quantity without re-rendering (keeps typing focus).
+window.setCartItemQty = function(idx, rawValue, commitBlur, inputEl) {
+  window.cart = window.cart || [];
+  const c = window.cart[idx];
+  if (!c) return;
+  const parsed = parseInt(rawValue, 10);
+  if (!isNaN(parsed) && parsed >= 1) {
+    c.qty = parsed;
+    window.syncCartRowMinMaxUI(idx);
+  } else if (commitBlur && inputEl) {
+    inputEl.value = Math.max(1, parseInt(c.qty, 10) || 1);
+  }
+};
+
+// Adjusts one cart row's quantity by delta (+1/-1) with a minimum of 1.
+window.adjustCartItemQty = function(idx, delta) {
+  window.cart = window.cart || [];
+  const c = window.cart[idx];
+  if (!c) return;
+  const current = Math.max(1, parseInt(c.qty, 10) || 1);
+  const next = Math.max(1, current + (parseInt(delta, 10) || 0));
+  c.qty = next;
+  const inputEl = document.getElementById('cartQtyInput_' + idx);
+  if (inputEl) inputEl.value = next;
+  window.syncCartRowMinMaxUI(idx);
 };
 
 // Updates one cart row's internal item note without re-rendering (keeps typing focus).
@@ -1374,20 +1431,30 @@ window.updateCartUI = function() {
   window.ensureCartImages();
 
   body.innerHTML = currentCart.map((c, idx) => {
-    const belowMin = window.isBelowMin ? window.isBelowMin(c.geo, c.qty) : false;
-    const beyondMax = window.isBeyondMax ? window.isBeyondMax(c.geo, c.qty) : false;
-    const rowClass = beyondMax ? 'table-danger' : (belowMin ? 'table-warning' : '');
-    const warningIcon = beyondMax
-      ? ' <i class="bi bi-exclamation-octagon-fill text-danger" title="' + (getI18nText('minmax_beyond_max_title') || 'Exceeds Maximum') + '"></i>'
-      : (belowMin ? ' <i class="bi bi-exclamation-triangle text-warning" title="' + getI18nText('minmax_below_min_warn') + '"></i>' : '');
+    const safeQty = Math.max(1, parseInt(c.qty, 10) || 1);
+    const { rowClass, warningIcon, overMaxBadge } = getCartRowMinMaxState(c.geo, safeQty);
     const noteVal = String(c.itemNotes == null ? '' : c.itemNotes).replace(/"/g, '&quot;');
     const supplierNoteVal = String(c.supplierNotes == null ? '' : c.supplierNotes).replace(/"/g, '&quot;');
     return `
-    <tr${rowClass ? ' class="' + rowClass + '"' : ''}>
-      <td data-label="Geo" class="fw-bold">${c.geo}${warningIcon}</td>
+    <tr id="cartRow_${idx}"${rowClass ? ' class="' + rowClass + '"' : ''}>
+      <td data-label="Geo" class="fw-bold">${c.geo}<span id="cartWarn_${idx}">${warningIcon}</span></td>
       <td data-label="P/N">${c.pn}</td>
       <td data-label="Description"><small>${c.es || c.en}</small></td>
-      <td data-label="Qty" class="text-center"><strong>${c.qty}</strong>${beyondMax ? ' <span class="badge bg-danger ms-1" style="font-size:9px">OVER MAX</span>' : ''}</td>
+      <td data-label="Qty" class="text-center" style="white-space: nowrap;">
+        <div class="d-inline-flex align-items-center justify-content-center gap-1">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" onclick="window.adjustCartItemQty(${idx}, -1)" title="-1" aria-label="Decrease quantity">-</button>
+          <input type="number" min="1" step="1" inputmode="numeric" id="cartQtyInput_${idx}"
+            class="form-control form-control-sm text-center fw-bold px-1 cart-qty-input"
+            style="width: 58px;"
+            value="${safeQty}"
+            aria-label="Quantity"
+            oninput="window.setCartItemQty(${idx}, this.value, false)"
+            onchange="window.setCartItemQty(${idx}, this.value, true, this)"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}">
+          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" onclick="window.adjustCartItemQty(${idx}, 1)" title="+1" aria-label="Increase quantity">+</button>
+        </div>
+        <span id="cartOverMax_${idx}">${overMaxBadge}</span>
+      </td>
       <td data-label="Item Notes"><input type="text" class="form-control form-control-sm cart-item-notes" data-idx="${idx}" maxlength="500" placeholder="${getI18nText('item_notes_placeholder') || 'Notes for this item...'}" value="${noteVal}" oninput="window.setCartItemNotes(${idx}, this.value)"></td>
       <td data-label="Supplier Notes"><input type="text" class="form-control form-control-sm cart-supplier-notes" data-idx="${idx}" maxlength="500" placeholder="${getI18nText('supplier_notes_placeholder') || 'Notes to send to the supplier...'}" value="${supplierNoteVal}" oninput="window.setCartSupplierNotes(${idx}, this.value)"></td>
       <td data-label="Images" id="cartImgCell_${idx}" class="cart-images-cell"></td>
@@ -1421,6 +1488,59 @@ window.removeItemFromCart = function(idx) {
 
 // Track if we're currently editing a draft
 window.currentDraftId = null;
+window.currentDraftIds = {};
+
+const reqDraftCache = window.reqDraftCache || {
+  userKey: '',
+  drafts: null,
+  expiresAt: 0,
+  pending: null,
+  version: 0
+};
+window.reqDraftCache = reqDraftCache;
+
+function invalidateReqDraftCache() {
+  reqDraftCache.drafts = null;
+  reqDraftCache.expiresAt = 0;
+  reqDraftCache.pending = null;
+  reqDraftCache.version++;
+}
+
+function fetchReqDrafts() {
+  let user = window.currentUser;
+  if (!user) {
+    try { user = JSON.parse(localStorage.getItem('recon_user_secure') || 'null'); } catch (e) { user = null; }
+  }
+  const userKey = String(user && (user.user_id || user.id || user.email) || 'anonymous');
+  if (reqDraftCache.userKey !== userKey) {
+    reqDraftCache.userKey = userKey;
+    invalidateReqDraftCache();
+  }
+  if (reqDraftCache.drafts !== null && Date.now() < reqDraftCache.expiresAt) {
+    return Promise.resolve(reqDraftCache.drafts);
+  }
+  if (reqDraftCache.pending) return reqDraftCache.pending;
+
+  const cacheVersion = reqDraftCache.version;
+  reqDraftCache.pending = new Promise(function(resolve, reject) {
+    google.script.run
+      .withSuccessHandler(function(drafts) {
+        const result = Array.isArray(drafts) ? drafts : [];
+        if (cacheVersion === reqDraftCache.version) {
+          reqDraftCache.drafts = result;
+          reqDraftCache.expiresAt = Date.now() + 15000;
+          reqDraftCache.pending = null;
+        }
+        resolve(result);
+      })
+      .withFailureHandler(function(err) {
+        if (cacheVersion === reqDraftCache.version) reqDraftCache.pending = null;
+        reject(err);
+      })
+      .getDrafts();
+  });
+  return reqDraftCache.pending;
+}
 
 window.saveAsDraft = function() {
   const currentCart = window.cart || [];
@@ -1431,6 +1551,12 @@ window.saveAsDraft = function() {
   const finalSite = siteSelect ? siteSelect.value : '';
   const subAreaSel = document.getElementById('subAreaSelect');
   const finalSubArea = subAreaSel ? subAreaSel.value : '';
+  const selectedSubAreaOption = subAreaSel && subAreaSel.selectedOptions
+    ? subAreaSel.selectedOptions[0]
+    : null;
+  const finalEmails = selectedSubAreaOption
+    ? String(selectedSubAreaOption.getAttribute('data-subarea-email') || '').trim()
+    : '';
   const subAreaNumberEl = document.getElementById('subAreaNumberInput');
   const finalSubAreaNumber = subAreaNumberEl ? String(subAreaNumberEl.value || '').trim() : '';
 
@@ -1452,8 +1578,8 @@ window.saveAsDraft = function() {
   const categories = Object.keys(grouped);
 
   const shipments = categories.map(cat => ({
-    draftId: window.currentDraftId || undefined,
-    to: "",
+    draftId: window.currentDraftIds[cat] || (categories.length === 1 ? window.currentDraftId : undefined),
+    to: finalEmails,
     subject: getI18nText('email_preview_requirement_prefix') + cat,
     // Notes typed in the preview "Additional Message (Body)" (kept in
     // window.draftNotes because the modal can be closed before saving a draft)
@@ -1474,7 +1600,16 @@ window.saveAsDraft = function() {
         btn.innerHTML = '<i class="bi bi-pencil-square me-1"></i> ' + getI18nText('btn_save_draft');
       }
       if (res.success) {
-        if (res.drafts && res.drafts[0] && res.drafts[0].draftId) { window.currentDraftId = res.drafts[0].draftId; } else if (res.id && !window.currentDraftId) { window.currentDraftId = res.id; }
+        (res.drafts || []).forEach(function(savedDraft) {
+          if (savedDraft.draftId && savedDraft.category) {
+            window.currentDraftIds[String(savedDraft.category).toUpperCase()] = savedDraft.draftId;
+          }
+        });
+        const savedIds = Object.keys(window.currentDraftIds);
+        window.currentDraftId = savedIds.length === 1
+          ? window.currentDraftIds[savedIds[0]]
+          : null;
+        invalidateReqDraftCache();
         Swal.fire(getI18nText('draft_saved'), getI18nText('draft_saved_desc'), 'success');
         window.updateDraftCount();
       } else {
@@ -1493,8 +1628,8 @@ window.saveAsDraft = function() {
 
 
 window.updateDraftCount = function() {
-  google.script.run
-    .withSuccessHandler(function(drafts) {
+  fetchReqDrafts()
+    .then(function(drafts) {
       const badge = document.getElementById('draftCount');
       const btnDrafts = document.getElementById('btnDrafts');
       if (drafts && drafts.length > 0) {
@@ -1508,56 +1643,138 @@ window.updateDraftCount = function() {
         if (btnDrafts) btnDrafts.disabled = true;
       }
     })
-    .getDrafts();
+    .catch(function(err) {
+      console.error('Failed to load REQ drafts:', err);
+    });
 };
 
 
 window.openDraftsModal = function() {
-  google.script.run
-    .withSuccessHandler(function(drafts) {
+  fetchReqDrafts()
+    .then(function(drafts) {
       if (!drafts || drafts.length === 0) {
         Swal.fire(getI18nText('drafts_none'), getI18nText('drafts_none_desc'), 'info');
         return;
       }
 
-      let html = '<div class="list-group text-start" style="max-height: 400px; overflow-y: auto;">';
-      drafts.forEach(function(draft) {
-        const date = new Date(draft.fecha).toLocaleString();
+      const escapeHtml = function(value) {
+        return String(value == null ? '' : value)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      };
+      const values = function(key) {
+        return Array.from(new Set(drafts.map(function(draft) {
+          return String(draft[key] || '').trim();
+        }).filter(Boolean))).sort();
+      };
+      const options = function(items, label) {
+        return '<option value="">' + escapeHtml(label) + '</option>' + items.map(function(value) {
+          return '<option value="' + escapeHtml(value) + '">' + escapeHtml(value) + '</option>';
+        }).join('');
+      };
+      const cardHtml = drafts.map(function(draft, index) {
+        const draftDate = draft.fecha ? new Date(draft.fecha) : null;
+        const date = draftDate && Number.isFinite(draftDate.getTime())
+          ? draftDate.toLocaleString()
+          : '—';
         const itemCount = draft.items ? draft.items.length : 0;
-        html += `
-          <div class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
+        const subAreaDetails = [draft.subArea, draft.subAreaNo ? '#' + draft.subAreaNo : '']
+          .filter(Boolean).join(' ');
+        return `
+          <div class="list-group-item d-flex justify-content-between align-items-center draft-list-item"
+               data-index="${index}">
             <div>
-              <div class="fw-bold text-primary">${draft.draftId}</div>
-              <small class="text-muted">${draft.site} | ${draft.category} | ${itemCount} ${getI18nText('draft_items_label')} | ${date}</small>
+              <div class="fw-bold text-primary">${escapeHtml(draft.draftId)}</div>
+              <small class="text-muted">${escapeHtml(draft.site)} | ${escapeHtml(draft.category)} | ${itemCount} ${getI18nText('draft_items_label')} | ${escapeHtml(date)}</small>
+              ${subAreaDetails ? `<div class="small">${escapeHtml(subAreaDetails)}</div>` : ''}
+              ${draft.emails ? `<div class="small text-muted">${escapeHtml(draft.emails)}</div>` : ''}
             </div>
             <div class="d-flex gap-2">
-              <button class="btn btn-sm btn-outline-primary" onclick="window.loadDraft('${draft.draftId}')">
+              <button class="btn btn-sm btn-outline-primary" data-draft-action="load" data-draft-index="${index}">
                 <i class="bi bi-pencil"></i> ${getI18nText('draft_load')}
               </button>
-              <button class="btn btn-sm btn-outline-danger" onclick="window.deleteDraft('${draft.draftId}')">
+              <button class="btn btn-sm btn-outline-danger" data-draft-action="delete" data-draft-index="${index}">
                 <i class="bi bi-trash"></i>
               </button>
             </div>
           </div>
         `;
-      });
-      html += '</div>';
+      }).join('');
+      const html = `
+        <div class="row g-2 mb-3 text-start">
+          <div class="col-md-3"><select id="draftFilterCategory" class="form-select form-select-sm">${options(values('category'), getI18nText('draft_filter_category'))}</select></div>
+          <div class="col-md-3"><select id="draftFilterSite" class="form-select form-select-sm">${options(values('site'), getI18nText('draft_filter_site'))}</select></div>
+          <div class="col-md-3"><select id="draftFilterSubArea" class="form-select form-select-sm">${options(values('subArea'), getI18nText('draft_filter_sub_area'))}</select></div>
+          <div class="col-md-3"><input id="draftFilterItem" class="form-control form-control-sm" type="search" placeholder="${escapeHtml(getI18nText('draft_filter_item'))}"></div>
+        </div>
+        <div id="draftList" class="list-group text-start" style="height:60vh; overflow-y:auto;">${cardHtml}</div>
+        <div id="draftNoMatches" class="text-muted text-center py-4" style="display:none">${escapeHtml(getI18nText('draft_filter_no_results'))}</div>
+      `;
 
       Swal.fire({
         title: getI18nText('drafts_title'),
         html: html,
-        width: '600px',
+        width: '90vw',
+        heightAuto: false,
         showConfirmButton: true,
-        confirmButtonText: getI18nText('btn_close')
+        confirmButtonText: getI18nText('btn_close'),
+        didOpen: function() {
+          const root = Swal.getHtmlContainer();
+          if (!root) return;
+          const popup = Swal.getPopup();
+          if (popup) {
+            popup.style.maxWidth = '1200px';
+            popup.style.height = '85vh';
+          }
+          const list = root.querySelector('#draftList');
+          const category = root.querySelector('#draftFilterCategory');
+          const site = root.querySelector('#draftFilterSite');
+          const subArea = root.querySelector('#draftFilterSubArea');
+          const itemSearch = root.querySelector('#draftFilterItem');
+          const noMatches = root.querySelector('#draftNoMatches');
+          const filter = function() {
+            const categoryValue = category.value.toLowerCase();
+            const siteValue = site.value.toLowerCase();
+            const subAreaValue = subArea.value.toLowerCase();
+            const itemValue = itemSearch.value.trim().toLowerCase();
+            let visible = 0;
+            drafts.forEach(function(draft, index) {
+              const matches = (!categoryValue || String(draft.category || '').toLowerCase() === categoryValue) &&
+                (!siteValue || String(draft.site || '').toLowerCase() === siteValue) &&
+                (!subAreaValue || String(draft.subArea || '').toLowerCase() === subAreaValue) &&
+                (!itemValue || (draft.items || []).some(function(item) {
+                  return [item.geo, item.pn, item.desc, item.es, item.en, item.itemNotes]
+                    .some(function(value) { return String(value || '').toLowerCase().indexOf(itemValue) !== -1; });
+                }));
+              const card = list.querySelector('[data-index="' + index + '"]');
+              if (card) card.classList.toggle('d-none', !matches);
+              if (matches) visible++;
+            });
+            if (noMatches) noMatches.style.display = visible ? 'none' : 'block';
+          };
+          [category, site, subArea].forEach(function(control) { control.addEventListener('change', filter); });
+          itemSearch.addEventListener('input', filter);
+          root.addEventListener('click', function(event) {
+            const button = event.target.closest('[data-draft-action]');
+            if (!button) return;
+            const draft = drafts[Number(button.getAttribute('data-draft-index'))];
+            if (!draft) return;
+            if (button.getAttribute('data-draft-action') === 'load') window.loadDraft(draft.draftId);
+            else window.deleteDraft(draft.draftId);
+          });
+        }
       });
     })
-    .getDrafts();
+    .catch(function(err) {
+      Swal.fire(getI18nText('msg_error'), String(err && err.message ? err.message : err), 'error');
+    });
 };
 
 
 window.loadDraft = function(draftId) {
-  google.script.run
-    .withSuccessHandler(function(drafts) {
+  fetchReqDrafts()
+    .then(function(drafts) {
       const draft = drafts.find(d => d.draftId === draftId);
       if (!draft) {
         Swal.fire(getI18nText('msg_error'), getI18nText('draft_not_found'), 'error');
@@ -1570,7 +1787,7 @@ window.loadDraft = function(draftId) {
           geo: item.geo,
           pn: item.pn,
           es: item.es || item.desc,
-          en: item.es || item.desc,
+          en: item.en || item.desc,
           qty: item.qty,
           category: draft.category,
           // Per-item notes: restore what was typed before saving the draft
@@ -1595,19 +1812,19 @@ window.loadDraft = function(draftId) {
         if (typeof window.refreshLiveStock === 'function') window.refreshLiveStock();
       }
 
-      // Set subArea if present
-      if (draft.subArea) {
-        const subAreaSelect = document.getElementById('subAreaSelect');
-        if (subAreaSelect) {
-          subAreaSelect.value = draft.subArea;
-        }
+      if (typeof window.updateSubAreaDropdown === 'function') {
+        window.updateSubAreaDropdown(draft.subArea || '');
       }
+      const subAreaNumberInput = document.getElementById('subAreaNumberInput');
+      if (subAreaNumberInput) subAreaNumberInput.value = draft.subAreaNo || '';
 
       // Update UI
       if (window.updateCartUI) window.updateCartUI();
 
       // Track that we're editing this draft
       window.currentDraftId = draftId;
+      window.currentDraftIds = {};
+      if (draft.category) window.currentDraftIds[String(draft.category).toUpperCase()] = draftId;
 
       // Update button to indicate draft mode
       const btnSubmit = document.getElementById('btnSubmit');
@@ -1620,7 +1837,9 @@ window.loadDraft = function(draftId) {
 
       Swal.fire(getI18nText('draft_loaded'), getI18nText('draft_loaded_desc'), 'success');
     })
-    .getDrafts();
+    .catch(function(err) {
+      Swal.fire(getI18nText('msg_error'), String(err && err.message ? err.message : err), 'error');
+    });
 };
 
 
@@ -1637,6 +1856,7 @@ window.deleteDraft = function(draftId) {
       google.script.run
         .withSuccessHandler(function(res) {
           if (res.success) {
+            invalidateReqDraftCache();
             Swal.fire(getI18nText('msg_success'), getI18nText('draft_deleted'), 'success');
             window.updateDraftCount();
           } else {
@@ -1665,6 +1885,15 @@ window.finalizeReq = function() {
   if (!finalSite) return Swal.fire(i18n("msg_error"), i18n("select_person"), "error");
   if (currentCart.length === 0) return Swal.fire(i18n("msg_error"), i18n("cart_empty"), "error");
 
+  const notificationEmails = getReqNotificationEmails();
+  if (notificationEmails.invalid.length) {
+    return Swal.fire(
+      getI18nText('msg_error'),
+      'Enter valid notification email addresses: ' + notificationEmails.invalid.join(', '),
+      'error'
+    );
+  }
+
   // Workshop + SubArea selected => the SubArea folio number is required
   // (backend builds "SUFFIX-0000156" and hard-blocks duplicates)
   if (finalSite.toLowerCase() === 'workshop' && finalSubArea && !/^\d{1,7}$/.test(finalSubAreaNumber)) {
@@ -1672,15 +1901,20 @@ window.finalizeReq = function() {
   }
 
   // If editing a draft, delete the draft rows first then continue
-  if (window.currentDraftId) {
+  const draftIdsToDelete = Object.keys(window.currentDraftIds || {}).map(function(category) {
+    return window.currentDraftIds[category];
+  }).filter(Boolean);
+  if (!draftIdsToDelete.length && window.currentDraftId) draftIdsToDelete.push(window.currentDraftId);
+  if (draftIdsToDelete.length) {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> ' + getI18nText('draft_finalizing');
     
-    const draftIdToDelete = window.currentDraftId;
     google.script.run
       .withSuccessHandler(function(res) {
         if (res.success) {
           window.currentDraftId = null;
+          window.currentDraftIds = {};
+          invalidateReqDraftCache();
           btn.innerHTML = '<i class="bi bi-eye me-2"></i> ' + getI18nText('preview_email');
           window.updateDraftCount();
           // Continue with normal flow after draft deletion
@@ -1696,7 +1930,7 @@ window.finalizeReq = function() {
         btn.innerHTML = '<i class="bi bi-eye me-2"></i> ' + getI18nText('preview_email');
         Swal.fire(getI18nText('msg_error'), String(err), 'error');
       })
-      .deleteDraftRows(draftIdToDelete);
+      .deleteDraftRows(draftIdsToDelete);
     return;
   }
 
@@ -1832,6 +2066,7 @@ window.promptAssignCategories = function(items, validCats) {
 };
 
 function continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSubAreaNumber, btn) {
+  const finalEmails = getReqNotificationEmails().emails;
   const enrichedCart = currentCart.map(item => {
     const inv = window.inventory || window.fullInventory || [];
     const product = inv.find(p => String(p.geo) === String(item.geo)) || {};
@@ -1890,7 +2125,8 @@ function continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSu
       btn.disabled = true;
       
       const shipments = categories.map(cat => ({
-        to: "", 
+        to: finalEmails,
+        emails: finalEmails,
         subject: getI18nText('email_preview_requirement_prefix') + cat, 
         body: "Internal Requirement Generated", 
         category: cat, 
@@ -2225,6 +2461,20 @@ window.confirmAndSend = function() {
   const finalSite = siteSelect ? siteSelect.value : '';
   const subAreaSel = document.getElementById('subAreaSelect');
   const finalSubArea = subAreaSel ? subAreaSel.value : '';
+  const notificationEmailState = getReqNotificationEmails();
+  if (notificationEmailState.invalid.length) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = getI18nText('btn_try_again');
+    }
+    Swal.fire(
+      getI18nText('msg_error'),
+      'Enter valid notification email addresses: ' + notificationEmailState.invalid.join(', '),
+      'error'
+    );
+    return;
+  }
+  const notificationEmails = notificationEmailState.emails;
   const subAreaNumberEl = document.getElementById('subAreaNumberInput');
   const finalSubAreaNumber = subAreaNumberEl ? String(subAreaNumberEl.value || '').trim() : '';
 
@@ -2254,6 +2504,7 @@ window.confirmAndSend = function() {
       body: window.formatBodyForEmail(bodyRichEl ? bodyRichEl.innerHTML : (bodyLegacyEl ? bodyLegacyEl.value : '')),
       signature: signatureContent,
       initialRecipientEmails: toEmails.join(', '),
+      emails: notificationEmails,
       category: originalData.category,
       items: originalData.items,
       site: finalSite,
@@ -2375,6 +2626,32 @@ window.confirmAndSend = function() {
     })
     .processMassOrders(finalShipments);
 };
+
+function getReqNotificationEmails() {
+  const subAreaSelect = document.getElementById('subAreaSelect');
+  const selectedSubAreaOption = subAreaSelect && subAreaSelect.selectedOptions
+    ? subAreaSelect.selectedOptions[0]
+    : null;
+  const subAreaEmail = selectedSubAreaOption
+    ? String(selectedSubAreaOption.getAttribute('data-subarea-email') || '').trim()
+    : '';
+  const input = document.getElementById('reqRelatedEmails');
+  const enteredEmails = window.parseEmailsLoose(input ? input.value : '');
+  const emails = window.parseEmailsLoose([subAreaEmail, enteredEmails.join(', ')].filter(Boolean).join(', '));
+  const invalid = enteredEmails.filter(function(email) {
+    return !window.EMAIL_RE.test(email);
+  });
+  const uniqueEmails = [];
+  const seen = new Set();
+  emails.forEach(function(email) {
+    const key = email.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueEmails.push(email);
+    }
+  });
+  return { emails: uniqueEmails.join(', '), invalid: invalid };
+}
 
 function resetButton(btn) {
   if (btn) {

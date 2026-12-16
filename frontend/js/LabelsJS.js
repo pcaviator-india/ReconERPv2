@@ -12,9 +12,13 @@ let isMouseOverCanvas = false; // Track if mouse is over canvas viewport
 
 // ─────────────────────────────────────────────────────────────
 // LocalStorage Print Cache (Labels module)
-// Allows printing without DB items and preserves user text edits.
+// Allows per-item temporary text overrides for printing without modifying DB items.
 // ─────────────────────────────────────────────────────────────
 const LABELS_PRINT_CACHE_KEY = 'recon_labels_print_cache';
+const CANVAS_SERIALIZE_PROPS = [
+    'uid', 'isBarcode', 'db_col', 'elementName', 'barcodeFormat', 'showText',
+    'fontFamily', 'fontSize', 'fillColor', 'rawTemplateText', 'isLiveBarcodeImage', 'textAlign'
+];
 let labelsPrintCache = { v: 1, entries: {} };
 let queueEntryIdMap = {};   // printQueueItems index -> cache entry id
 let staticQueueItems = [];  // static (non-DB) queue items
@@ -32,6 +36,8 @@ function loadLabelsPrintCache() {
         console.warn('[Labels] Failed to load print cache from localStorage:', e);
         labelsPrintCache = { v: 1, entries: {} };
     }
+    pruneOrphanedCacheEntries();
+    updatePrintCacheCount();
 }
 
 function saveLabelsPrintCache() {
@@ -44,16 +50,49 @@ function saveLabelsPrintCache() {
     }
 }
 
+function pruneOrphanedCacheEntries() {
+    const activeIds = new Set();
+    persistentPrintQueue.forEach(q => { if (q && q.entryId) activeIds.add(q.entryId); });
+    staticQueueItems.forEach(q => { if (q && q.entryId) activeIds.add(q.entryId); });
+    const entries = labelsPrintCache.entries || {};
+    let changed = false;
+    Object.keys(entries).forEach(entryId => {
+        if (!activeIds.has(entryId)) {
+            delete entries[entryId];
+            changed = true;
+        }
+    });
+    if (changed) saveLabelsPrintCache();
+}
+
 function clearLabelsPrintCache() {
-    labelsPrintCache = { v: 1, entries: {} };
-    queueEntryIdMap = {};
-    staticQueueItems = [];
-    try {
-        localStorage.removeItem(LABELS_PRINT_CACHE_KEY);
-    } catch (e) {
-        console.warn('[Labels] Failed to clear print cache from localStorage:', e);
+    const activeIds = new Set();
+    persistentPrintQueue.forEach(q => { if (q && q.entryId) activeIds.add(q.entryId); });
+    staticQueueItems.forEach(q => { if (q && q.entryId) activeIds.add(q.entryId); });
+
+    // Remove orphaned entries and clear temporary per-item text overrides while
+    // keeping queued items intact so they revert cleanly to template/DB data.
+    const nextEntries = {};
+    Object.keys(labelsPrintCache.entries || {}).forEach(entryId => {
+        if (activeIds.has(entryId)) {
+            const existing = labelsPrintCache.entries[entryId];
+            nextEntries[entryId] = {
+                id: existing.id,
+                labelName: existing.labelName,
+                isStatic: !!existing.isStatic,
+                textOverrides: {},
+                updatedAt: Date.now()
+            };
+        }
+    });
+    labelsPrintCache = { v: 1, entries: nextEntries };
+    saveLabelsPrintCache();
+
+    if (canvas) {
+        canvas.getObjects().forEach(obj => {
+            if (!obj.isMarginOverlay) obj.printTextOverride = null;
+        });
     }
-    updatePrintCacheCount();
     renderPersistentQueuePanel();
     rebuildPrintQueueArray();
 }
@@ -62,52 +101,74 @@ function makeCacheEntryId() {
     return 'lbl_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
 }
 
+function ensureObjectUid(obj) {
+    if (obj && !obj.isMarginOverlay && !obj.uid) {
+        obj.uid = 'el_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    }
+    return obj ? obj.uid : '';
+}
+
+function ensureCanvasObjectUids(targetCanvas) {
+    const c = targetCanvas || canvas;
+    if (!c) return;
+    c.getObjects().forEach(obj => ensureObjectUid(obj));
+}
+
+function getNonMarginObjects(targetCanvas) {
+    const c = targetCanvas || canvas;
+    if (!c) return [];
+    return c.getObjects().filter(o => !o.isMarginOverlay);
+}
+
+function getEntryTextOverride(entryId, obj, nonMarginIdx) {
+    const entry = entryId && labelsPrintCache.entries ? labelsPrintCache.entries[entryId] : null;
+    if (!entry || !entry.textOverrides) return undefined;
+    const objKey = getCanvasObjectKey(obj, nonMarginIdx);
+    if (Object.prototype.hasOwnProperty.call(entry.textOverrides, objKey)) {
+        return entry.textOverrides[objKey];
+    }
+    const legacyKey = (obj.elementName || obj.type || 'obj') + '|' + nonMarginIdx;
+    if (Object.prototype.hasOwnProperty.call(entry.textOverrides, legacyKey)) {
+        return entry.textOverrides[legacyKey];
+    }
+    return undefined;
+}
+
+function setEntryTextOverride(entryId, obj, nonMarginIdx, value) {
+    if (!entryId || !labelsPrintCache.entries || !labelsPrintCache.entries[entryId]) return;
+    const objKey = getCanvasObjectKey(obj, nonMarginIdx);
+    labelsPrintCache.entries[entryId].textOverrides = labelsPrintCache.entries[entryId].textOverrides || {};
+    labelsPrintCache.entries[entryId].textOverrides[objKey] = value;
+    labelsPrintCache.entries[entryId].updatedAt = Date.now();
+    saveLabelsPrintCache();
+}
+
 function updatePrintCacheCount() {
     const el = document.getElementById('print-cache-count');
     if (el) {
-        const count = Object.keys(labelsPrintCache.entries || {}).length;
-        el.textContent = 'Print Cache: ' + count + ' entries';
+        const overrideCount = Object.values(labelsPrintCache.entries || {}).filter(
+            e => e && e.textOverrides && Object.keys(e.textOverrides).length > 0
+        ).length;
+        el.textContent = 'Print Cache: ' + overrideCount + ' edited';
     }
-}
-
-function snapshotCanvasTextState() {
-    const state = {};
-    if (!canvas) return state;
-    canvas.getObjects().forEach((obj, idx) => {
-        if (obj.isMarginOverlay) return;
-        const key = (obj.elementName || obj.type || 'obj') + '|' + idx;
-        state[key] = {
-            text: obj.text || obj.rawTemplateText || '',
-            rawTemplateText: obj.rawTemplateText || '',
-            printTextOverride: obj.printTextOverride || '',
-            db_col: obj.db_col || '',
-            isBarcode: !!obj.isBarcode,
-            elementName: obj.elementName || ''
-        };
-    });
-    return state;
-}
-
-function applyCanvasTextState(state) {
-    if (!canvas || !state) return;
-    canvas.getObjects().forEach((obj, idx) => {
-        if (obj.isMarginOverlay) return;
-        const key = (obj.elementName || obj.type || 'obj') + '|' + idx;
-        const saved = state[key];
-        if (!saved) return;
-        if (saved.text !== undefined) obj.text = saved.text;
-        if (saved.rawTemplateText !== undefined) obj.rawTemplateText = saved.rawTemplateText;
-        if (saved.printTextOverride !== undefined) obj.printTextOverride = saved.printTextOverride;
-        if (saved.db_col !== undefined) obj.db_col = saved.db_col;
-        if (saved.elementName !== undefined) obj.elementName = saved.elementName;
-    });
-    canvas.renderAll();
 }
 
 window.initLabelsModule = function() {
     if (typeof fabric === 'undefined') {
         setTimeout(window.initLabelsModule, 100);
         return;
+    }
+
+    const canvasEl = document.getElementById('labelCanvas');
+    if (!canvasEl) return;
+
+    // Re-entering Labels after switching modules replaces #labelCanvas in DOM;
+    // dispose any orphaned Fabric instance so events & rendering bind to the new DOM.
+    if (canvas && canvas.lowerCanvasEl !== canvasEl) {
+        try { canvas.dispose(); } catch (e) {}
+        canvas = null;
+        isLiveDataView = false;
+        currentPreviewIndex = 0;
     }
 
     if (!canvas) {
@@ -122,32 +183,42 @@ window.initLabelsModule = function() {
         canvas.on('selection:created', handleObjectSelected);
         canvas.on('selection:updated', handleObjectSelected);
         canvas.on('selection:cleared', handleObjectCleared);
-        canvas.on('object:modified', (e) => { 
-            if (!isLiveDataView) updateLayerTree(); 
+        canvas.on('object:modified', (e) => {
+            if (!isLiveDataView) updateLayerTree();
             clearAlignmentLines();
             // Handle rotation snapping to 5° increments
             handleRotationSnap(e);
         });
-        canvas.on('object:added', () => { if (!isLiveDataView) updateLayerTree(); });
+        canvas.on('object:added', (e) => {
+            if (e && e.target) ensureObjectUid(e.target);
+            if (!isLiveDataView) updateLayerTree();
+        });
         canvas.on('object:removed', () => { if (!isLiveDataView) updateLayerTree(); });
         canvas.on('object:moving', handleObjectMoving);
         canvas.on('object:rotating', handleRotationSnap);
-        canvas.on('object:modified', (e) => {
-            const obj = e.target;
+        canvas.on('text:editing:entered', (e) => {
+            const obj = e && e.target;
             if (obj && obj.type === 'textbox' && !obj.isMarginOverlay) {
-                // Capture inline Fabric.js text editing as print override
-                if (obj.text && obj.text !== obj.rawTemplateText) {
-                    obj.printTextOverride = obj.text;
-                    if (isLiveDataView && printQueueItems && printQueueItems.length > 0) {
-                        const currentItem = printQueueItems[currentPreviewIndex];
-                        if (currentItem) {
-                            const objIdx = canvas.getObjects().indexOf(obj);
-                            const objKey = getCanvasObjectKey(obj, objIdx);
-                            currentItem._textOverrides = currentItem._textOverrides || {};
-                            currentItem._textOverrides[objKey] = obj.text;
-                        }
-                    }
+                obj._textBeforeEdit = obj.text || '';
+            }
+        });
+        canvas.on('text:editing:exited', (e) => {
+            const obj = e && e.target;
+            if (!obj || obj.type !== 'textbox' || obj.isMarginOverlay) return;
+            const newText = obj.text || '';
+            const changed = obj._textBeforeEdit !== undefined && newText !== obj._textBeforeEdit;
+            delete obj._textBeforeEdit;
+            if (!changed) return;
+
+            if (isLiveDataView && printQueueItems.length > 0) {
+                const entryId = queueEntryIdMap[currentPreviewIndex];
+                const nonMarginIdx = getNonMarginObjects().indexOf(obj);
+                if (entryId) {
+                    setEntryTextOverride(entryId, obj, nonMarginIdx, newText);
+                    renderPersistentQueuePanel();
                 }
+            } else {
+                obj.rawTemplateText = newText;
             }
         });
         canvas.on('mouse:up', handleMouseUp);
@@ -169,6 +240,8 @@ window.initLabelsModule = function() {
     ensureInventoryColumnsLoaded();
     startInventoryWatch();
     loadLabelsPrintCache();
+    renderPersistentQueuePanel();
+    rebuildPrintQueueArray();
     updateLayerTree();
     syncCanvasSizeInputs();
     console.log("BarTender-style Unified Labels module initialized with zoom, alignments, and barcode text properties.");
@@ -741,6 +814,7 @@ function updateLayerTree() {
 
 function getCanvasObjectKey(obj, idx) {
     if (!obj) return 'obj_' + (idx !== undefined ? idx : '');
+    if (obj.uid) return 'uid_' + obj.uid;
     if (obj.db_col) return 'col_' + obj.db_col;
     if (obj.elementName) return 'name_' + obj.elementName;
     return (obj.type || 'obj') + '_' + (idx !== undefined ? idx : '');
@@ -754,7 +828,6 @@ function handleObjectSelected(e) {
     document.getElementById('object-properties').style.display = 'block';
 
     document.getElementById('prop-name').value = obj.elementName || '';
-    document.getElementById('prop-text').value = obj.rawTemplateText || obj.text || '';
     document.getElementById('prop-text').value = isLiveDataView ? (obj.text || '') : (obj.rawTemplateText || obj.text || '');
     document.getElementById('prop-db-col').value = obj.db_col || '';
     document.getElementById('prop-font').value = obj.fontFamily || 'Arial';
@@ -825,58 +898,26 @@ function updateProperty(property, value) {
             refreshCanvasPlaceholderData();
         }
     } else if (property === 'text') {
-        // Do NOT overwrite rawTemplateText — it must keep the {{db_col}} binding
-        // so processBatchTextAndFinalize can resolve {{en}} -> item.en per item.
-        // Only store the override for printing and update visible text.
-
-        // Store override directly on the object so it travels through JSON serialization
-        // and works regardless of object index instability
-        activeObj.printTextOverride = value;
-
-        // Persist text override to localStorage cache — always save so edits survive to print
-        const objIdx = canvas.getObjects().indexOf(activeObj);
-        const objKey = getCanvasObjectKey(activeObj, objIdx);
-
+        ensureObjectUid(activeObj);
         if (isLiveDataView && printQueueItems && printQueueItems.length > 0) {
-            // Per-item override: save to the currently previewed queue item only
+            // Live Data View: save a temporary override for ONLY the currently
+            // previewed queue item's entryId. Never mutate rawTemplateText or
+            // pollute canvas objects or other queued/new items.
             const entryId = queueEntryIdMap[currentPreviewIndex];
-            if (entryId && labelsPrintCache.entries[entryId]) {
-                labelsPrintCache.entries[entryId].textOverrides[objKey] = value;
-                labelsPrintCache.entries[entryId].canvasTextState = snapshotCanvasTextState();
-                labelsPrintCache.entries[entryId].updatedAt = Date.now();
+            const nonMarginIdx = getNonMarginObjects().indexOf(activeObj);
+            if (entryId) {
+                setEntryTextOverride(entryId, activeObj, nonMarginIdx, value);
+                renderPersistentQueuePanel();
             }
-            const currentItem = printQueueItems[currentPreviewIndex];
-            if (currentItem) {
-                currentItem._textOverrides = currentItem._textOverrides || {};
-                currentItem._textOverrides[objKey] = value;
-            }
-            activeObj.set('text', value);
-            canvas.renderAll();
-        } else {
-            // Global override: apply to all cached entries (template-level change)
-            const entryIds = Object.keys(labelsPrintCache.entries || {});
-            entryIds.forEach(entryId => {
-                const entry = labelsPrintCache.entries[entryId];
-                if (entry) {
-                    entry.textOverrides[objKey] = value;
-                    entry.updatedAt = Date.now();
-                }
-            });
-        }
-        saveLabelsPrintCache();
-
-        if (isLiveDataView) {
-            // Only refresh live data if this is NOT a plain textbox being edited
-            // (prevents barcode from stealing focus while typing)
             if (activeObj.isBarcode) {
                 refreshCanvasLiveData();
             } else {
-                // For normal textboxes just update the visible text
                 activeObj.set('text', value);
                 canvas.renderAll();
             }
         } else {
-            // Template design mode: edits the template definition
+            // Template Design Mode: edits only the template element definition,
+            // never overwriting per-item temporary print overrides.
             activeObj.rawTemplateText = value;
             activeObj.set('text', value);
             canvas.renderAll();
@@ -949,17 +990,18 @@ function createNewLabel() {
 }
 
 function saveTemplateJSON() {
+    const active = canvas.getActiveObject();
+    if (active && active.isEditing && typeof active.exitEditing === 'function') {
+        active.exitEditing();
+    }
     let wasInLive = isLiveDataView;
     if (wasInLive) refreshCanvasPlaceholderData();
+    ensureCanvasObjectUids();
 
     const marginOverlay = canvas.getObjects().find(o => o.isMarginOverlay);
     if (marginOverlay) canvas.remove(marginOverlay);
 
-    const canvasJson = canvas.toJSON([
-        'isBarcode', 'db_col', 'elementName', 'barcodeFormat', 'showText',
-        'fontFamily', 'fontSize', 'fillColor', 'rawTemplateText', 'printTextOverride',
-        'isLiveBarcodeImage', 'textAlign'
-    ]);
+    const canvasJson = canvas.toJSON(CANVAS_SERIALIZE_PROPS);
 
     if (marginOverlay) {
         canvas.add(marginOverlay);
@@ -978,21 +1020,23 @@ function saveTemplateJSON() {
         // =====================
     };
 
-    google.script.run
-        .withSuccessHandler(res => {
-            alert(res.message || "Template saved successfully!");
-            currentTemplateId = templateData.templateId;
-            loadTemplatesList();
-        })
-        .withFailureHandler(err => {
-            console.error("Failed to save template:", err);
-            alert("Error saving template.");
-        })
-        .saveLabelTemplate(templateData);
+    (async function () {
+      try {
+        const res = await RECON_API.saveLabelTemplate(templateData);
+        alert(res.message || "Template saved successfully!");
+        currentTemplateId = templateData.templateId;
+        loadTemplatesList();
+      } catch (err) {
+        console.error("Failed to save template:", err);
+        alert("Error saving template.");
+      }
+    })();;
 }
 
 function loadTemplatesList() {
-    google.script.run.withSuccessHandler(templates => {
+    (async function () {
+      try {
+        const templates = await RECON_API.getLabelTemplates();
         const tbody = document.querySelector('#templates-table tbody');
         if (!tbody) return;
         tbody.innerHTML = '';
@@ -1012,15 +1056,21 @@ function loadTemplatesList() {
                         <button class="btn btn-outline-primary btn-sm me-1 p-1 px-2" title="Edit Template" onclick="loadTemplateIntoCanvas('${t.templateId}')">✏️ Edit</button>
                         <button class="btn btn-outline-danger btn-sm p-1 px-2" title="Delete Template" onclick="deleteTemplateFromDb('${t.templateId}')">🗑️</button>
                     </td>
-                </tr>`;
+                </tr>
+            `;
         });
-    }).getLabelTemplates();
+      } catch (err) {
+        console.error("Failed to load templates:", err);
+      }
+    })();
 }
 
 function loadTemplateIntoCanvas(templateId) {
     if (isLiveDataView) toggleLiveDataView();
 
-    google.script.run.withSuccessHandler(template => {
+    (async function () {
+      try {
+        const template = await RECON_API.getLabelTemplates(templateId);
         if (template && template.elementsJson) {
             currentTemplateId = template.templateId;
 
@@ -1032,7 +1082,6 @@ function loadTemplateIntoCanvas(templateId) {
                 canvas.setWidth(template.canvasWidth);
                 canvas.setHeight(template.canvasHeight);
 
-                // If you also keep a matching HTML <canvas> element in sync:
                 const el = canvas.getElement();
                 if (el) {
                     el.width  = template.canvasWidth;
@@ -1045,13 +1094,16 @@ function loadTemplateIntoCanvas(templateId) {
 
             canvas.loadFromJSON(cleanJson, () => {
                 canvas.getObjects().forEach(o => {
+                    ensureObjectUid(o);
                     if (!o.rawTemplateText && o.text) o.rawTemplateText = o.text;
+                    o.printTextOverride = null;
                     if (o.isLiveBarcodeImage) restoreBarcodePlaceholder(o);
                 });
 
                 if (canvasMargin > 0) redrawMarginOverlay();
                 canvas.renderAll();
                 updateLayerTree();
+                syncCanvasSizeInputs();
 
                 const designerTabBtn = document.getElementById('designer-tab');
                 if (designerTabBtn) {
@@ -1059,18 +1111,26 @@ function loadTemplateIntoCanvas(templateId) {
                 }
             });
         }
-    }).getLabelTemplates(templateId);
+      } catch (err) {
+        console.error("Failed to load template:", err);
+      }
+    })();
 }
 
 function deleteTemplateFromDb(templateId) {
     if (confirm("Delete this template?")) {
-        google.script.run
-            .withSuccessHandler(res => {
-                alert(res.message || "Template deleted successfully.");
-                loadTemplatesList();
-            })
-            .withFailureHandler(err => alert("Error deleting template."))
-            .deleteLabelTemplate(templateId);
+        (async function () {
+      try {
+        await RECON_API.deleteLabelTemplate(templateId);
+        currentTemplateId = null;
+        document.getElementById('template-name-input').value = '';
+        canvas.clear();
+        loadTemplatesList();
+      } catch (err) {
+        console.error("Failed to delete template:", err);
+        alert("Error deleting template.");
+      }
+    })();
     }
 }
 
@@ -1143,17 +1203,13 @@ function addProductToPersistentQueue(inventoryIdx) {
         existing.qty += 1;
     } else {
         const entryId = makeCacheEntryId();
-        const entry = {
+        labelsPrintCache.entries[entryId] = {
             id: entryId,
             labelName: item.en || item.es || item.geo || 'Unnamed',
             isStatic: false,
-            item: JSON.parse(JSON.stringify(item)),
-            staticFields: null,
             textOverrides: {},
-            canvasTextState: snapshotCanvasTextState(),
             updatedAt: Date.now()
         };
-        labelsPrintCache.entries[entryId] = entry;
         saveLabelsPrintCache();
         persistentPrintQueue.push({ inventoryIdx: inventoryIdx, item: item, qty: 1, entryId: entryId });
     }
@@ -1173,17 +1229,14 @@ function addStaticQueueItem(fields) {
     };
     const qty = parseInt(fields.qty) || 1;
     const entryId = makeCacheEntryId();
-    const entry = {
+    labelsPrintCache.entries[entryId] = {
         id: entryId,
         labelName: labelName,
         isStatic: true,
-        item: null,
         staticFields: staticFields,
         textOverrides: {},
-        canvasTextState: snapshotCanvasTextState(),
         updatedAt: Date.now()
     };
-    labelsPrintCache.entries[entryId] = entry;
     saveLabelsPrintCache();
     staticQueueItems.push({ entryId: entryId, labelName: labelName, staticFields: staticFields, qty: qty });
     renderPersistentQueuePanel();
@@ -1310,9 +1363,7 @@ function rebuildPrintQueueArray() {
     let printIdx = 0;
     persistentPrintQueue.forEach(qObj => {
         for (let i = 0; i < qObj.qty; i++) {
-            const printItem = Object.assign({}, qObj.item);
-            printItem._textOverrides = Object.assign({}, (qObj.item && qObj.item._textOverrides) || {});
-            printQueueItems.push(printItem);
+            printQueueItems.push(Object.assign({}, qObj.item));
             queueEntryIdMap[printIdx] = qObj.entryId;
             printIdx++;
         }
@@ -1326,9 +1377,7 @@ function rebuildPrintQueueArray() {
             marca: qObj.staticFields.marca || ''
         };
         for (let i = 0; i < qObj.qty; i++) {
-            const printItem = Object.assign({}, staticItem);
-            printItem._textOverrides = Object.assign({}, qObj._textOverrides || {});
-            printQueueItems.push(printItem);
+            printQueueItems.push(Object.assign({}, staticItem));
             queueEntryIdMap[printIdx] = qObj.entryId;
             printIdx++;
         }
@@ -1340,6 +1389,10 @@ function rebuildPrintQueueArray() {
 }
 
 function toggleLiveDataView() {
+    const active = canvas ? canvas.getActiveObject() : null;
+    if (active && active.isEditing && typeof active.exitEditing === 'function') {
+        active.exitEditing();
+    }
     if (!isLiveDataView) {
         if (printQueueItems.length === 0) {
             alert("Please add items to your print queue first so there is data to preview.");
@@ -1366,96 +1419,91 @@ function toggleLiveDataView() {
 
 function nextPreviewItem() {
     if (printQueueItems.length === 0) return;
+    const active = canvas ? canvas.getActiveObject() : null;
+    if (active && active.isEditing && typeof active.exitEditing === 'function') active.exitEditing();
     currentPreviewIndex = (currentPreviewIndex + 1) % printQueueItems.length;
     refreshCanvasLiveData();
 }
 
 function prevPreviewItem() {
     if (printQueueItems.length === 0) return;
+    const active = canvas ? canvas.getActiveObject() : null;
+    if (active && active.isEditing && typeof active.exitEditing === 'function') active.exitEditing();
     currentPreviewIndex = (currentPreviewIndex - 1 + printQueueItems.length) % printQueueItems.length;
     refreshCanvasLiveData();
 }
 
-function getLiveText(templateText) {
-    if (!printQueueItems.length) {
-        console.log('[getLiveText] No printQueueItems, returning template as-is:', templateText);
-        return templateText;
-    }
-    const item = printQueueItems[currentPreviewIndex];
-    console.log('[getLiveText] template:', templateText, '| item keys:', Object.keys(item || {}), '| currentIndex:', currentPreviewIndex);
-    if (!item) return templateText;
-    const result = templateText.replace(/\{\{([^}]+)\}\}/g, function(match, propName) {
+function resolveTemplateText(templateText, item, emptyOnMissing) {
+    if (templateText === undefined || templateText === null) return '';
+    const str = String(templateText);
+    if (!item) return str;
+    return str.replace(/\{\{([^}]+)\}\}/g, function(match, propName) {
         const trimmedProp = propName.trim();
+        const lowerProp = trimmedProp.toLowerCase();
         let value = item[trimmedProp];
         if (value === undefined || value === null) {
-            value = item[trimmedProp.toLowerCase()];
+            value = item[lowerProp];
         }
         // Aliases for common product keys
-        if ((value === undefined || value === null) && trimmedProp.toLowerCase() === 'pn') {
+        if ((value === undefined || value === null) && lowerProp === 'pn') {
             value = item['PN'] || item['part_number'] || item['partNumber'] || item['product_number'];
         }
-        if ((value === undefined || value === null) && (trimmedProp.toLowerCase() === 'en' || trimmedProp.toLowerCase() === 'description')) {
+        if ((value === undefined || value === null) && (lowerProp === 'en' || lowerProp === 'description')) {
             value = item['description'] || item['en'] || item['desc_en'] || item['desc'];
         }
-        if ((value === undefined || value === null) && (trimmedProp.toLowerCase() === 'es' || trimmedProp.toLowerCase() === 'description_es')) {
+        if ((value === undefined || value === null) && (lowerProp === 'es' || lowerProp === 'description_es')) {
             value = item['description_es'] || item['es'] || item['desc_es'] || item['descripcion'];
         }
-        if ((value === undefined || value === null) && (trimmedProp.toLowerCase() === 'brand' || trimmedProp.toLowerCase() === 'marca')) {
+        if ((value === undefined || value === null) && (lowerProp === 'brand' || lowerProp === 'marca')) {
             value = item['brand_name'] || item['brand'] || item['marca'];
         }
-        if ((value === undefined || value === null) && (trimmedProp.toLowerCase() === 'category' || trimmedProp.toLowerCase() === 'categoria')) {
+        if ((value === undefined || value === null) && (lowerProp === 'category' || lowerProp === 'categoria')) {
             value = item['category_name'] || item['category'] || item['categoria'];
         }
-        return value !== undefined && value !== null ? String(value) : '';
+        if (value !== undefined && value !== null) return String(value);
+        return emptyOnMissing ? '' : match;
     });
-    console.log('[getLiveText] result:', result);
-    return result;
+}
+
+function getLiveText(templateText) {
+    if (!printQueueItems.length) return templateText;
+    const item = printQueueItems[currentPreviewIndex];
+    if (!item) return templateText;
+    return resolveTemplateText(templateText, item, true);
 }
 
 function refreshCanvasLiveData() {
-    if (!isLiveDataView || !printQueueItems || printQueueItems.length === 0) {
-        console.log('[refreshCanvasLiveData] Early exit: isLiveDataView=' + isLiveDataView + ', queue length=' + (printQueueItems ? printQueueItems.length : 0));
-        return;
-    }
+    if (!isLiveDataView || !printQueueItems || printQueueItems.length === 0) return;
 
-    console.log('[refreshCanvasLiveData] Updating canvas for record', currentPreviewIndex + 1, 'of', printQueueItems.length);
     const paginationEl = document.getElementById('preview-pagination-indicator');
     if (paginationEl) {
         paginationEl.textContent = `Record ${currentPreviewIndex + 1} of ${printQueueItems.length}`;
     }
     const item = printQueueItems[currentPreviewIndex] || {};
+    const entryId = queueEntryIdMap[currentPreviewIndex];
 
-    // Detect if user is currently editing a textbox
     const active = canvas.getActiveObject();
     const isEditingTextbox = active && active.type === 'textbox' && active.isEditing;
-    console.log('[refreshCanvasLiveData] Active object:', active ? active.elementName || active.type : 'none', '| isEditingTextbox:', isEditingTextbox);
 
-    canvas.getObjects().forEach((obj, idx) => {
+    let nonMarginIdx = 0;
+    canvas.getObjects().forEach((obj) => {
         if (obj.isMarginOverlay) return;
+        const idx = nonMarginIdx++;
+        ensureObjectUid(obj);
 
         if (!obj.rawTemplateText) {
             obj.rawTemplateText = obj.text || `{{${obj.db_col || 'geo'}}}`;
-            console.log('[refreshCanvasLiveData] Set rawTemplateText for', obj.elementName || obj.type, ':', obj.rawTemplateText);
         }
 
+        const entryOverride = getEntryTextOverride(entryId, obj, idx);
         if (obj.type === 'textbox') {
-            // Do NOT overwrite the textbox the user is currently typing into
-            if (isEditingTextbox && obj === active) {
-                console.log('[refreshCanvasLiveData] Skipping textbox (user editing):', obj.elementName || obj.type);
-                return;
-            }
-
-            const objKey = getCanvasObjectKey(obj, idx);
-            // Check if this specific queue item has a temporary override
-            if (item._textOverrides && item._textOverrides[objKey] !== undefined) {
-                obj.set({ text: item._textOverrides[objKey] });
-            } else {
-                const newText = getLiveText(obj.rawTemplateText);
-                obj.set({ text: newText });
-            }
+            if (isEditingTextbox && obj === active) return;
+            const resolvedText = entryOverride !== undefined
+                ? entryOverride
+                : getLiveText(obj.rawTemplateText);
+            obj.set({ text: resolvedText });
         } else if (obj.isBarcode) {
-            console.log('[refreshCanvasLiveData] Updating barcode:', obj.elementName || 'barcode');
-            updateBarcodeObjectLive(obj, item);
+            updateBarcodeObjectLive(obj, item, entryOverride);
         }
     });
 
@@ -1473,11 +1521,9 @@ function refreshCanvasLiveData() {
 function refreshCanvasPlaceholderData() {
     canvas.getObjects().forEach(obj => {
         if (obj.isMarginOverlay) return;
+        obj.printTextOverride = null;
         if (obj.type === 'textbox') {
-            // Preserve any manual text override — don't revert to rawTemplateText
-            if (obj.printTextOverride !== undefined && obj.printTextOverride !== null) {
-                obj.set({ text: obj.printTextOverride });
-            } else if (obj.rawTemplateText) {
+            if (obj.rawTemplateText !== undefined && obj.rawTemplateText !== null) {
                 obj.set({ text: obj.rawTemplateText });
             }
         } else if (obj.isLiveBarcodeImage) {
@@ -1494,19 +1540,16 @@ function refreshCanvasPlaceholderData() {
     canvas.renderAll();
 }
 
-function updateBarcodeObjectLive(obj, item) {
-    let val = "123456";
-    
-    // 1. Check if db_col is specified and exists in the item data
-    if (obj.db_col && item && item[obj.db_col] !== undefined && item[obj.db_col] !== null) {
-        val = String(item[obj.db_col]);
-    } 
-    // 2. Check if rawTemplateText exists (e.g. "{{geo}}") and replace tags with actual item values
-    else if (obj.rawTemplateText && item) {
-        val = obj.rawTemplateText.replace(/\{\{([^}]+)\}\}/g, function(match, colName) {
-            let trimmedKey = colName.trim();
-            return (item[trimmedKey] !== undefined && item[trimmedKey] !== null) ? item[trimmedKey] : match;
-        });
+function updateBarcodeObjectLive(obj, item, overrideVal) {
+    let val = overrideVal !== undefined && overrideVal !== null ? String(overrideVal) : '';
+
+    // 1. Check if db_col is specified and resolves in item data
+    if (!val && obj.db_col && item) {
+        val = resolveTemplateText(`{{${obj.db_col}}}`, item, true);
+    }
+    // 2. Check if rawTemplateText exists (e.g. "{{geo}}") and replace tags
+    if (!val && obj.rawTemplateText && item) {
+        val = resolveTemplateText(obj.rawTemplateText, item, false);
     }
 
     // Fallback if it still resolves to an unreplaced template tag or empty string
@@ -1537,10 +1580,12 @@ function updateBarcodeObjectLive(obj, item) {
         const wasActive = canvas.getActiveObject() === obj;
 
         fabric.Image.fromURL(blobURL, function(img) {
+            try { (window.URL || window.webkitURL || window).revokeObjectURL(blobURL); } catch (e) {}
             let targetW = (obj.width || 180) * (obj.scaleX || 1);
             let targetH = (obj.height || 70) * (obj.scaleY || 1);
-            
+
             img.set({
+                uid: obj.uid,
                 left: obj.left,
                 top: obj.top,
                 scaleX: targetW / img.width,
@@ -1559,7 +1604,7 @@ function updateBarcodeObjectLive(obj, item) {
                 isLiveBarcodeImage: true,
                 lastBarcodeVal: val
             });
-            
+
             canvas.remove(obj);
             canvas.add(img);
 
@@ -1567,7 +1612,7 @@ function updateBarcodeObjectLive(obj, item) {
             if (wasActive) {
                 canvas.setActiveObject(img);
             }
-            
+
             canvas.renderAll();
         });
     } catch (err) {
@@ -1578,6 +1623,7 @@ function updateBarcodeObjectLive(obj, item) {
 function restoreBarcodePlaceholder(obj) {
     if (obj.isLiveBarcodeImage) {
         const rect = new fabric.Rect({
+            uid: obj.uid,
             left: obj.left,
             top: obj.top,
             width: (obj.width || 180) * (obj.scaleX || 1),
@@ -1603,7 +1649,6 @@ function restoreBarcodePlaceholder(obj) {
     }
 }
 
-// Batch Printing Logic
 // Batch Printing Logic via C# Local Tray App
 async function executeBatchPrint() {
     const totalQueue = persistentPrintQueue.length + staticQueueItems.length;
@@ -1611,32 +1656,37 @@ async function executeBatchPrint() {
         alert("Please add items to print queue first (DB products or static labels).");
         return;
     }
-    
+
+    const active = canvas.getActiveObject();
+    if (active && active.isEditing && typeof active.exitEditing === 'function') {
+        active.exitEditing();
+    }
+
     let wasInLive = typeof isLiveDataView !== 'undefined' && isLiveDataView;
-    if (wasInLive && typeof refreshCanvasPlaceholderData === 'function') refreshCanvasPlaceholderData();
+    if (wasInLive) refreshCanvasPlaceholderData();
+    ensureCanvasObjectUids();
 
     const marginOverlay = canvas.getObjects().find(o => o.isMarginOverlay);
     if (marginOverlay) canvas.remove(marginOverlay);
 
-    // CRITICAL: Clear printTextOverride from ALL canvas objects before serialization.
-    // Otherwise canvas.toJSON() serializes the same override for every object,
-    // and batchCanvas.loadFromJSON() applies that same override to ALL batch items.
-    // Per-item overrides are stored in cacheEntry.canvasTextState and restored below.
+    // Ensure serialized template canvas always contains clean rawTemplateText placeholders
+    // (never stale per-item overrides or previously resolved live text).
     canvas.getObjects().forEach(obj => {
         if (!obj.isMarginOverlay) {
             obj.printTextOverride = null;
+            if (obj.type === 'textbox' && obj.rawTemplateText !== undefined && obj.rawTemplateText !== null) {
+                obj.set({ text: obj.rawTemplateText });
+            }
         }
     });
 
-    const canvasJson = canvas.toJSON([
-        'isBarcode', 'db_col', 'elementName', 'barcodeFormat', 'showText', 'fontFamily', 'fontSize', 'fillColor', 'rawTemplateText', 'printTextOverride', 'isLiveBarcodeImage', 'textAlign'
-    ]);
+    const canvasJson = canvas.toJSON(CANVAS_SERIALIZE_PROPS);
 
     if (marginOverlay) {
         canvas.add(marginOverlay);
         marginOverlay.sendToBack();
     }
-    if (wasInLive && typeof refreshCanvasLiveData === 'function') refreshCanvasLiveData();
+    if (wasInLive) refreshCanvasLiveData();
 
     let index = 0;
 
@@ -1650,212 +1700,130 @@ async function executeBatchPrint() {
         const printItem = printQueueItems[index];
         const entryId = queueEntryIdMap[index];
         const cacheEntry = entryId && labelsPrintCache.entries[entryId] ? labelsPrintCache.entries[entryId] : null;
-        const item = cacheEntry && cacheEntry.isStatic ? { ...cacheEntry.staticFields } : printItem;
+        const item = cacheEntry && cacheEntry.isStatic && cacheEntry.staticFields ? { ...cacheEntry.staticFields } : printItem;
         const tempCanvasEl = document.createElement('canvas');
-        tempCanvasEl.width = canvas.width; 
+        tempCanvasEl.width = canvas.width;
         tempCanvasEl.height = canvas.height;
-        
+
         const batchCanvas = new fabric.StaticCanvas(tempCanvasEl, { backgroundColor: '#ffffff' });
 
         batchCanvas.loadFromJSON(canvasJson, async function() {
-            // Apply per-item canvas text state so each item prints its own edited text
-            if (cacheEntry && cacheEntry.canvasTextState) {
-                batchCanvas.getObjects().forEach((obj, idx) => {
-                    if (obj.isMarginOverlay) return;
-                    const key = (obj.elementName || obj.type || 'obj') + '|' + idx;
-                    const saved = cacheEntry.canvasTextState[key];
-                    if (saved) {
-                        if (saved.text !== undefined) obj.text = saved.text;
-                        if (saved.rawTemplateText !== undefined) obj.rawTemplateText = saved.rawTemplateText;
-                        // Restore printTextOverride from per-item state (empty = clear the main canvas override)
-                        if (saved.printTextOverride !== undefined && saved.printTextOverride !== '') {
-                            obj.printTextOverride = saved.printTextOverride;
-                        } else {
-                            obj.printTextOverride = null;
-                        }
-                    }
-                });
-                batchCanvas.renderAll();
-            }
-
             const objects = batchCanvas.getObjects();
-            let barcodesToProcess = objects.filter(function(obj) { return obj.isBarcode; });
+            const barcodesToProcess = [];
+            let nonMarginIdx = 0;
+            objects.forEach(obj => {
+                if (obj.isMarginOverlay) return;
+                const idx = nonMarginIdx++;
+                if (obj.isBarcode) barcodesToProcess.push({ obj: obj, idx: idx });
+            });
 
             if (barcodesToProcess.length === 0) {
-                await processBatchTextAndFinalize(batchCanvas, item, tempCanvasEl, cacheEntry);
+                await processBatchTextAndFinalize(batchCanvas, item, entryId, cacheEntry);
                 return;
             }
 
             let completedBarcodes = 0;
-            objects.forEach(function(obj) {
-                if (obj.isBarcode) {
-                    let val = "123456";
-                    if (obj.db_col && item[obj.db_col] !== undefined) {
-                        val = String(item[obj.db_col]);
-                    } else if (obj.rawTemplateText) {
-                        val = obj.rawTemplateText.replace(/\{\{([^}]+)\}\}/g, function(match, propName) {
-                            const trimmedProp = propName.trim();
-                            return item[trimmedProp] !== undefined && item[trimmedProp] !== null ? item[trimmedProp] : match;
+            barcodesToProcess.forEach(function(entryObj) {
+                const obj = entryObj.obj;
+                const bcOverride = getEntryTextOverride(entryId, obj, entryObj.idx);
+                let val = bcOverride !== undefined && bcOverride !== null ? String(bcOverride) : '';
+                if (!val && obj.db_col) {
+                    val = resolveTemplateText(`{{${obj.db_col}}}`, item, true);
+                }
+                if (!val && obj.rawTemplateText) {
+                    val = resolveTemplateText(obj.rawTemplateText, item, false);
+                }
+                if (!val || val.startsWith('{{')) val = '123456';
+
+                var svgNode = document.createElementNS('http://www.w3.org/2000/svg', "svg");
+                try {
+                    JsBarcode(svgNode, val, {
+                        format: "CODE128",
+                        displayValue: obj.showText !== false,
+                        font: obj.fontFamily || "monospace",
+                        fontSize: obj.fontSize || 12,
+                        textMargin: 2,
+                        textAlign: obj.textAlign || "center",
+                        height: Math.max(20, (obj.height || 70) - 25),
+                        width: 2,
+                        lineColor: "#000000",
+                        background: "#ffffff"
+                    });
+
+                    const svgData = new XMLSerializer().serializeToString(svgNode);
+                    const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+                    const blobURL = (window.URL || window.webkitURL || window).createObjectURL(svgBlob);
+
+                    fabric.Image.fromURL(blobURL, async function(img) {
+                        try { (window.URL || window.webkitURL || window).revokeObjectURL(blobURL); } catch (e) {}
+                        let targetW = obj.width || 180;
+                        let targetH = obj.height || 70;
+
+                        img.set({
+                            uid: obj.uid,
+                            left: obj.left,
+                            top: obj.top,
+                            scaleX: targetW / img.width,
+                            scaleY: targetH / img.height,
+                            angle: obj.angle || 0
                         });
-                    }
+                        batchCanvas.remove(obj);
+                        batchCanvas.add(img);
 
-                    var svgNode = document.createElementNS('http://www.w3.org/2000/svg', "svg");
-                    try {
-                        JsBarcode(svgNode, val, {
-                            format: "CODE128",
-                            displayValue: obj.showText !== false,
-                            font: obj.fontFamily || "monospace",
-                            fontSize: obj.fontSize || 12,
-                            textMargin: 2,
-                            textAlign: obj.textAlign || "center",
-                            height: Math.max(20, (obj.height || 70) - 25),
-                            width: 2,
-                            lineColor: "#000000", 
-                            background: "#ffffff"
-                        });
-
-                        const svgData = new XMLSerializer().serializeToString(svgNode);
-                        const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
-                        const blobURL = (window.URL || window.webkitURL || window).createObjectURL(svgBlob);
-
-                        fabric.Image.fromURL(blobURL, async function(img) {
-                            let targetW = obj.width || 180;
-                            let targetH = obj.height || 70;
-
-                            img.set({
-                                left: obj.left, 
-                                top: obj.top, 
-                                scaleX: targetW / img.width, 
-                                scaleY: targetH / img.height, 
-                                angle: obj.angle || 0
-                            });
-                            batchCanvas.remove(obj);
-                            batchCanvas.add(img);
-
-                            completedBarcodes++;
-                            if (completedBarcodes === barcodesToProcess.length) {
-                                await processBatchTextAndFinalize(batchCanvas, item, tempCanvasEl, cacheEntry);
-                            }
-                        });
-                    } catch (err) {
                         completedBarcodes++;
                         if (completedBarcodes === barcodesToProcess.length) {
-                            processBatchTextAndFinalize(batchCanvas, item, tempCanvasEl, cacheEntry);
+                            await processBatchTextAndFinalize(batchCanvas, item, entryId, cacheEntry);
                         }
+                    });
+                } catch (err) {
+                    completedBarcodes++;
+                    if (completedBarcodes === barcodesToProcess.length) {
+                        processBatchTextAndFinalize(batchCanvas, item, entryId, cacheEntry);
                     }
                 }
             });
         });
     }
 
-async function processBatchTextAndFinalize(batchCanvas, item, tempCanvasEl, cacheEntry) {
-    const textOverrides = cacheEntry && cacheEntry.textOverrides ? cacheEntry.textOverrides : {};
-    const objList = batchCanvas.getObjects();
-    batchCanvas.getObjects().forEach(function(obj, objIdx) {
-        // 1. Handle regular text boxes
+async function processBatchTextAndFinalize(batchCanvas, item, entryId, cacheEntry) {
+    let nonMarginIdx = 0;
+    batchCanvas.getObjects().forEach(function(obj) {
+        if (obj.isMarginOverlay) return;
+        const idx = nonMarginIdx++;
         if (obj.type === 'textbox' || obj.type === 'text') {
-            // First check override stored directly on the object (most reliable — survives JSON round-trip)
-            const directOverride = obj.printTextOverride !== undefined && obj.printTextOverride !== null ? obj.printTextOverride : null;
-            if (directOverride !== null) {
-                obj.set({ text: directOverride });
+            // Apply ONLY this specific item's temporary override if present;
+            // otherwise always resolve clean rawTemplateText against this item.
+            const itemOverride = getEntryTextOverride(entryId, obj, idx);
+            if (itemOverride !== undefined && itemOverride !== null) {
+                obj.set({ text: String(itemOverride) });
             } else {
-                const objKey = getCanvasObjectKey(obj, objIdx);
-                // Check per-item override first (from live preview edits)
-                if (item && item._textOverrides && item._textOverrides[objKey] !== undefined) {
-                    obj.set({ text: item._textOverrides[objKey] });
-                } else {
-                    // Safety net: if visible text differs from rawTemplateText and isn't a template tag,
-                    // the user manually edited it — use visible text as-is
-                    const visibleText = obj.text || '';
-                    const rawText = obj.rawTemplateText || '';
-                    if (visibleText && visibleText !== rawText && !visibleText.includes('{{')) {
-                        obj.set({ text: visibleText });
-                    } else {
-                        // Fall back to localStorage cache override (index-keyed, for cross-session persistence)
-                        const cacheKey = (obj.elementName || obj.type || 'obj') + '|' + objIdx;
-                        const override = textOverrides[cacheKey];
-                        if (override !== undefined && override !== null) {
-                            // User has a saved text override for this object — use it as-is
-                            obj.set({ text: override });
-                        } else {
-                            let baseText = obj.rawTemplateText || obj.text || '';
-                            let currentText = baseText.replace(/\{\{([^}]+)\}\}/g, function(match, propName) {
-                                const trimmedProp = propName.trim();
-                                let val = item ? (item[trimmedProp] !== undefined ? item[trimmedProp] : item[trimmedProp.toLowerCase()]) : undefined;
-                                if ((val === undefined || val === null) && trimmedProp.toLowerCase() === 'pn') {
-                                    val = item['PN'] || item['part_number'] || item['partNumber'];
-                                }
-                                if ((val === undefined || val === null) && (trimmedProp.toLowerCase() === 'en' || trimmedProp.toLowerCase() === 'description')) {
-                                    val = item['description'] || item['en'] || item['desc_en'];
-                                }
-                                if ((val === undefined || val === null) && (trimmedProp.toLowerCase() === 'es' || trimmedProp.toLowerCase() === 'description_es')) {
-                                    val = item['description_es'] || item['es'] || item['desc_es'];
-                                }
-                                return val !== undefined && val !== null ? String(val) : (item && item[trimmedProp] !== undefined ? item[trimmedProp] : match);
-                            });
-                            obj.set({ text: currentText });
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Handle Barcode objects
-        if (obj.isBarcode || obj.type === 'barcode' || (obj.name && obj.name.includes('barcode'))) {
-            // First check override stored directly on the object
-            const directOverride = obj.printTextOverride !== undefined && obj.printTextOverride !== null ? obj.printTextOverride : null;
-            if (directOverride !== null) {
-                obj.set({ text: directOverride });
-            } else {
-                // Fall back to localStorage cache override
-                const cacheKey = (obj.elementName || obj.type || 'obj') + '|' + objIdx;
-                const override = textOverrides[cacheKey];
-                if (override !== undefined && override !== null) {
-                    obj.set({ text: override });
-                } else {
-                    let barcodeValue = item.geo || item.pn || '123456';
-                    if (obj.db_col && item[obj.db_col] !== undefined && item[obj.db_col] !== null) {
-                        barcodeValue = String(item[obj.db_col]);
-                    } else if (obj.rawTemplateText) {
-                        barcodeValue = obj.rawTemplateText.replace(/\{\{([^}]+)\}\}/g, function(match, propName) {
-                            const trimmedProp = propName.trim();
-                            return item[trimmedProp] !== undefined && item[trimmedProp] !== null ? item[trimmedProp] : match;
-                        });
-                    }
-                    obj.set({ text: barcodeValue });
-                }
+                const baseText = (obj.rawTemplateText !== undefined && obj.rawTemplateText !== null)
+                    ? obj.rawTemplateText
+                    : (obj.text || '');
+                obj.set({ text: resolveTemplateText(baseText, item, true) });
             }
         }
     });
 
     batchCanvas.renderAll();
 
-    // =====================================================
-    // Calculate physical size in inches
-    // =====================================================
-    // Change this DPI value to match how you designed the canvas.
-    // Common values for label design: 300 or 203
-    //const DPI = 300;
-
     const widthInches  = canvas.width  / DPI;
     const heightInches = canvas.height / DPI;
 
     console.log(`Canvas: ${canvas.width} × ${canvas.height} px → ${widthInches.toFixed(2)}" × ${heightInches.toFixed(2)}"`);
 
-    // 1. Export high-res PNG
     const dataUrl = batchCanvas.toDataURL({
         format: 'png',
         multiplier: 3
     });
 
     try {
-        // 2. Send image + physical size to C# tray app
         const response = await fetch('http://127.0.0.1:8888/print-image', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 image: dataUrl,
-                labelName: (cacheEntry && cacheEntry.labelName) || item.en || item.es || item.geo || item.staticFields || 'Label',
+                labelName: (cacheEntry && cacheEntry.labelName) || item.en || item.es || item.geo || 'Label',
                 widthInches: widthInches,
                 heightInches: heightInches
             })
@@ -1870,7 +1838,7 @@ async function processBatchTextAndFinalize(batchCanvas, item, tempCanvasEl, cach
     }
 
     batchCanvas.dispose();
-    
+
     index++;
     setTimeout(processNextBatchItem, 200);
 }

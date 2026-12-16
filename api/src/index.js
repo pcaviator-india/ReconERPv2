@@ -3,6 +3,8 @@ require('dotenv').config();
 
 const path = require('path');
 const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const authRoutes = require('./routes/auth');
@@ -20,6 +22,10 @@ const sheetsRoutes = require('./routes/sheets');
 const fileRoutes = require('./routes/files');
 const systemRoutes = require('./routes/system');
 const permissionsRoutes = require('./routes/permissions');
+const notificationRoutes = require('./routes/notifications');
+const chatRoutes = require('./routes/chat');
+const purchaseOrderRoutes = require('./routes/purchase-orders');
+const purchaseLimitRoutes = require('./routes/purchase-limits');
 const fuelRoutes = require('./routes/fuel');
 const vehicleRoutes = require('./routes/vehicles');
 const voyageRoutes = require('./routes/voyages');
@@ -27,6 +33,7 @@ const legacyRoutes = require('./routes/legacy');
 const { Database } = require('./db');
 
 const app = express();
+const server = http.createServer(app);
 const PORT = process.env.PORT || 3000;
 
 // Trust proxy (for rate limiting behind Cloudflare)
@@ -75,6 +82,67 @@ app.use(express.urlencoded({ extended: true }));
 const db = new Database({ DB: null }); // Will be set by Cloudflare Workers binding
 app.locals.db = db;
 
+// Socket.io setup for real-time chat (Node/local only; Workers use HTTP polling)
+let io = null;
+const userSockets = new Map();
+
+if (!isWorker) {
+  io = new Server(server, {
+    cors: {
+      origin: process.env.CORS_ORIGIN || '*',
+      methods: ['GET', 'POST'],
+      credentials: true
+    },
+    transports: ['websocket', 'polling']
+  });
+
+  io.on('connection', (socket) => {
+    const userId = socket.handshake.query.userId;
+    if (userId) {
+      userSockets.set(userId, socket.id);
+      socket.join(`user:${userId}`);
+      console.log(`Socket connected: userId=${userId}, socketId=${socket.id}`);
+    }
+
+    socket.on('joinConversation', (conversationId) => {
+      if (conversationId) {
+        socket.join(`conv:${conversationId}`);
+        console.log(`Socket ${socket.id} joined conversation ${conversationId}`);
+      }
+    });
+
+    socket.on('leaveConversation', (conversationId) => {
+      if (conversationId) {
+        socket.leave(`conv:${conversationId}`);
+      }
+    });
+
+    socket.on('disconnect', () => {
+      if (userId) {
+        userSockets.delete(userId);
+        console.log(`Socket disconnected: userId=${userId}`);
+      }
+    });
+  });
+
+  // Helper: emit to a conversation room
+  io.toConversation = (conversationId, event, data) => {
+    io.to(`conv:${conversationId}`).emit(event, data);
+  };
+
+  // Helper: emit to a specific user
+  io.toUser = (userId, event, data) => {
+    const socketId = userSockets.get(userId);
+    if (socketId) {
+      io.to(socketId).emit(event, data);
+    }
+  };
+}
+
+// Expose io for use in routes
+app.locals.io = io;
+app.locals.userSockets = userSockets;
+
 // Routes
 app.use('/api/v1/health', healthRoutes);
 app.use('/api/v1/auth', authLimiter, authRoutes);
@@ -96,12 +164,28 @@ app.use('/api/v1/vehicles', vehicleRoutes);
 app.use('/api/v1/voyages', voyageRoutes);
 app.use('/api/v1/legacy', legacyRoutes);
 
+// New features: Notifications, Chat, Purchase Orders, Purchase Limits
+app.use('/api/v1/notifications', notificationRoutes);
+app.use('/api/v1/chat', chatRoutes);
+app.use('/api/v1/purchase-orders', purchaseOrderRoutes);
+app.use('/api/v1/limits', purchaseLimitRoutes);
+
 // Serve the frontend statically for local dev
 if (!isWorker && typeof express.static === 'function') {
   const uploadsDir = path.join(__dirname, '..', 'uploads');
   if (!fs.existsSync(uploadsDir)) { fs.mkdirSync(uploadsDir, { recursive: true }); }
   app.use('/uploads', express.static(uploadsDir));
-  app.use(express.static(path.join(__dirname, '..', '..', 'frontend')));
+  // Serve api.js with strict no-cache to prevent stale/corrupted cached copies
+  app.use('/api.js', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+    next();
+  });
+  app.use(express.static(path.join(__dirname, '..', '..', 'frontend'), {
+    maxAge: 0
+  }));
 }
 
 // 404 handler
@@ -121,10 +205,11 @@ module.exports.default = app;
 
 // For local development
 if (require.main === module) {
-  const server = app.listen(PORT, () => {
+  server.listen(PORT, () => {
     console.log(`RECON ERP API running on port ${PORT}`);
     console.log(`  effective PORT = ${process.env.PORT} (source: ${process.env.PORT !== undefined ? 'environment variable' : '.env / default'})`);
     console.log(`  DB_PATH        = ${process.env.DB_PATH || '(default)'}`);
+    console.log(`  Socket.io      : enabled for real-time chat`);
   });
   server.on('error', (err) => {
     console.error(`Failed to start server on port ${PORT}:`, err.message);

@@ -9,7 +9,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="RECON ERP" />
-  <title>RECON ERP — Inventory & Operations</title>
+  <title>RECON ERP â€” Inventory & Operations</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
@@ -33,6 +33,85 @@
       max-width: 99vw;
       width: 99vw;
       margin: 0.5rem auto;
+    }
+
+    /* Quote edit note textbox with @-mention suggestions */
+    .quote-note-wrap {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      min-width: 0;
+      width: 100%;
+      border-left: 1px solid #dee2e6;
+      padding-left: 16px;
+      max-width: none;
+    }
+    #quoteEditDocBar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: stretch;
+    }
+    #quoteEditNote {
+      width: 100%;
+      min-width: 0;
+      min-height: 12rem;
+      resize: vertical;
+    }
+    @media (max-width: 767.98px) {
+      #quoteEditDocBar {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .quote-note-wrap {
+        border-left: 0;
+        padding-left: 0;
+      }
+    }
+    .quote-note-suggest {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      margin-top: 4px;
+      z-index: 1060;
+      max-height: 240px;
+      overflow-y: auto;
+      border: 1px solid #ced4da;
+      border-radius: .375rem;
+      background: #fff;
+      box-shadow: 0 4px 6px rgba(0,0,0,.15);
+    }
+    .quote-note-suggest-item {
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 0.875rem;
+      border-bottom: 1px solid #eee;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .quote-note-suggest-item:last-child {
+      border-bottom: none;
+    }
+    .quote-note-suggest-item:hover,
+    .quote-note-suggest-item.highlighted {
+      background: #e8f0fe;
+      color: #1a40c1;
+    }
+    .quote-note-suggest-item .suggest-meta {
+      display: block;
+      font-size: 0.72rem;
+      color: #6c757d;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .quote-note-suggest-no-results {
+      padding: 8px 10px;
+      font-size: 0.85rem;
+      color: #6c757d;
+      text-align: center;
     }
 
     /* Gmail-style email chips (CreateReq To/Cc) */
@@ -435,22 +514,22 @@
     var autoSelectedSite = "";
     var isDataLoaded = true;
     var currentPayload = {};
-    var currentLang = localStorage.getItem('recon_lang') || "es"; // ✅ RESTORE FROM STORAGE OR DEFAULT
+    var currentLang = localStorage.getItem('recon_lang') || "es"; // âœ… RESTORE FROM STORAGE OR DEFAULT
     let selectedOrders = new Set();
-    window.CachedDataVal = null; // ✅ DECLARE GLOBALLY
+    window.CachedDataVal = null; // âœ… DECLARE GLOBALLY
     // GLOBAL STORE: This stays in memory as long as the tab is open
     var fullInventory = [];
     var isSyncing = false;
-    // ──── I18N GLOBAL (exposed by i18n.html) ─────────────
+    // â”€â”€â”€â”€ I18N GLOBAL (exposed by i18n.html) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     window.getI18nText = function (key, fallbackKey) {
       if (!window.translations || !window.t) {
-        console.warn("⚠️ getI18nText: translations not loaded. Returning key as-is.");
+        console.warn("âš ï¸ getI18nText: translations not loaded. Returning key as-is.");
         return fallbackKey || key;
       }
       const lang = document.documentElement.lang || window.localStorage.getItem("lang") || "en";
       let trans = window.translations[lang]?.[key] ?? window.translations.en?.[key];
       if (!trans) {
-        // Capitalized fallback: "PendingRequirements" → "Pending Requirements"
+        // Capitalized fallback: "PendingRequirements" â†’ "Pending Requirements"
         const camelKey = key.replace(/([A-Z])/g, " $1");
         trans = window.t(camelKey);
         return trans;
@@ -478,11 +557,20 @@
             });
             try {
               var __call = google.script.run
-                .withSuccessHandler(function (res) { resolve({ ok: true, jobId: jobId, res: res }); })
+                .withSuccessHandler(function (res) {
+                  if (window.BgJobs && typeof window.BgJobs.pollNow === "function") {
+                    window.BgJobs.pollNow();
+                  }
+                  resolve({ ok: true, jobId: jobId, res: res });
+                })
                 .withFailureHandler(function (err) {
+                  var errMsg = String((err && err.message) || err || "Background job failed");
+                  if (window.BgJobs && typeof window.BgJobs.fail === "function") {
+                    window.BgJobs.fail(jobId, errMsg);
+                  }
                   try {
                     google.script.run.withSuccessHandler(function () { }).bgFinishJob(
-                      jobId, false, { step: "Failed", error: String((err && err.message) || err) });
+                      jobId, false, { step: "Failed", error: errMsg });
                   } catch (e) { }
                   resolve({ ok: false, jobId: jobId, err: err });
                 })[opts.fn];
@@ -523,17 +611,64 @@
       if (bar) bar.classList.remove("show");
     };
 
-    // --- SYSTEM INITIALIZATION (auto-logout DISABLED: sessions persist indefinitely) ---
+    // --- SYSTEM INITIALIZATION & TOKEN EXPIRY LOGOUT ---
+    window._reconRedirectingToLogin = false;
+    window.handleReconAuthExpired = function (reason) {
+      if (window._reconRedirectingToLogin) return;
+      window._reconRedirectingToLogin = true;
+      console.warn("Session expired, logging out:", reason || "Token expired");
+      if (window.RECON_API && typeof window.RECON_API.clearSessionStorage === "function") {
+        window.RECON_API.clearSessionStorage();
+      } else {
+        localStorage.removeItem("recon_user_secure");
+        try { sessionStorage.removeItem("recon_user_secure"); } catch (e) { }
+        if (window.RECON_API && RECON_API.clearToken) RECON_API.clearToken();
+      }
+      window.location.replace("login.html?reason=expired");
+    };
+
+    window.addEventListener("recon-auth-expired", function (ev) {
+      window.handleReconAuthExpired(ev && ev.detail && ev.detail.reason);
+    });
+
+    function checkSessionTokenValidity() {
+      if (!window.RECON_API || typeof window.RECON_API.getToken !== "function") return true;
+      var token = window.RECON_API.getToken();
+      if (!token) return false;
+      if (typeof window.RECON_API.isTokenExpired === "function" && window.RECON_API.isTokenExpired(token)) {
+        window.handleReconAuthExpired("Token expired");
+        return false;
+      }
+      return true;
+    }
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") {
+        checkSessionTokenValidity();
+      }
+    });
+    window.addEventListener("focus", checkSessionTokenValidity);
+
     window.onload = function () {
       if (window.RECON_API && typeof window.RECON_API.init === "function") {
         window.RECON_API.init();
       }
-      if (window.RECON_API && typeof window.RECON_API.getToken === "function" &&
-        !window.RECON_API.getToken()) {
-        localStorage.removeItem("recon_user_secure");
-        try { sessionStorage.removeItem("recon_user_secure"); } catch (e) { }
-        window.location.href = 'login.html';
-        return;
+      if (window.RECON_API && typeof window.RECON_API.getToken === "function") {
+        var tk = window.RECON_API.getToken();
+        if (!tk) {
+          if (typeof window.RECON_API.clearSessionStorage === "function") {
+            window.RECON_API.clearSessionStorage();
+          } else {
+            localStorage.removeItem("recon_user_secure");
+            try { sessionStorage.removeItem("recon_user_secure"); } catch (e) { }
+          }
+          window.location.replace("login.html");
+          return;
+        }
+        if (typeof window.RECON_API.isTokenExpired === "function" && window.RECON_API.isTokenExpired(tk)) {
+          window.handleReconAuthExpired("Token expired");
+          return;
+        }
       }
       const data = localStorage.getItem("recon_user_secure");
 
@@ -542,8 +677,17 @@
           const user = JSON.parse(data);
           if (user) {
             initializeUserSession();
-            // SESSION VALID: Load the app (no expiry check)
-            console.log("✅ Welcome back,", user.name, user.email);
+            if (window.RECON_API && typeof window.RECON_API.getMe === "function") {
+              window.RECON_API.getMe().then(function (res) {
+                if (res && res.status === "success" && res.data && res.data.user) {
+                  try {
+                    localStorage.setItem("recon_user_secure", JSON.stringify(res.data.user));
+                    window.currentUser = res.data.user;
+                  } catch (e) { }
+                }
+              }).catch(function () { /* 401/expired handled by RECON_API */ });
+            }
+            console.log("âœ… Welcome back,", user.name, user.email);
             document
               .getElementById("reconLoginOverlay")
               .classList.add("d-none");
@@ -551,7 +695,7 @@
             return;
           }
         } catch (e) {
-          console.warn("⚠️ Could not restore saved session:", e);
+          console.warn("âš ï¸ Could not restore saved session:", e);
         }
       }
 
@@ -560,12 +704,16 @@
     };
 
     function logoutUser() {
-      localStorage.removeItem("recon_user_secure");
-      if (window.RECON_API && RECON_API.clearToken) RECON_API.clearToken();
-      localStorage.removeItem((location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "recon_auth_token_local" : "recon_auth_token");
+      if (window.RECON_API && typeof window.RECON_API.clearSessionStorage === "function") {
+        window.RECON_API.clearSessionStorage();
+      } else {
+        localStorage.removeItem("recon_user_secure");
+        try { sessionStorage.removeItem("recon_user_secure"); } catch (e) { }
+        if (window.RECON_API && RECON_API.clearToken) RECON_API.clearToken();
+      }
       // Redirect to the single source-of-truth login page instead of the
       // legacy overlay form that was previously embedded in this page.
-      window.location.href = 'login.html';
+      window.location.replace('login.html');
     }
 
 
@@ -585,15 +733,15 @@
 
 
 
-    // ✅ NEW: Load validation cache synchronously before other modules
+    // âœ… NEW: Load validation cache synchronously before other modules
     function loadValidationCacheSync() {
       google.script.run
         .withSuccessHandler(function (data) {
           window.CachedDataVal = data;
-          console.log("✅ Validation Cache Loaded");
+          console.log("âœ… Validation Cache Loaded");
         })
         .withFailureHandler(function (err) {
-          console.error("❌ Failed to load validation cache:", err);
+          console.error("âŒ Failed to load validation cache:", err);
         })
         .getValidationData();
     }
@@ -603,7 +751,7 @@
 
     // Global refresh function that reloads the current module
     window.refreshCurrentModule = function () {
-      console.log("🔄 Refreshing module:", window.currentModule);
+      console.log("ðŸ”„ Refreshing module:", window.currentModule);
       if (window.currentModule) {
         // Special handling: Products needs to clear fullInventory to trigger full re-sync
         if (window.currentModule === "Products") {
@@ -621,11 +769,15 @@
       })();
       const userSite = String(user && user.site || "").trim();
       if (!userSite) return;
+      const role = String(user && user.role || "").trim().toLowerCase();
+      const canChooseAllSites = ["admin", "manager", "office", "gm"].includes(role);
 
       document.querySelectorAll("select").forEach(function (select) {
         const id = String(select.id || "").toLowerCase();
         const name = String(select.name || "").toLowerCase();
-        if (!/(site|sector|faena)/.test(id + " " + name)) return;
+        const selectorKey = id + " " + name;
+        if (!/(site|sector|faena)/.test(selectorKey)) return;
+        if (canChooseAllSites && /filter/.test(selectorKey)) return;
         const option = Array.from(select.options).find(function (candidate) {
           return String(candidate.value || "").trim().toLowerCase() === userSite.toLowerCase() ||
             String(candidate.textContent || "").trim().toLowerCase() === userSite.toLowerCase();
@@ -645,11 +797,38 @@
       observer.observe(mainContent, { childList: true, subtree: true });
     })();
 
+    // Process a deep-link opened from a notification (req / quote).
+    // Reads sessionStorage.recon_open_related, clears it, and attempts to open
+    // the specific record in the just-loaded module. Guarded so it never breaks
+    // module load if the underlying open-function is missing.
+    window.processNotificationDeepLink = function (moduleName) {
+      var related = null;
+      try {
+        related = JSON.parse(sessionStorage.getItem('recon_open_related') || 'null');
+      } catch (e) { return; }
+      if (!related || !related.id) return;
+      sessionStorage.removeItem('recon_open_related');
+      setTimeout(function () {
+        try {
+          if (moduleName === 'ViewReq' && related.type === 'requisition') {
+            if (typeof openEditModal === 'function') {
+              openEditModal(related.id);
+            }
+          } else if (moduleName === 'QuoteMgmt' && related.type === 'quote') {
+            // No dedicated open-quote-by-id traced yet; module is loaded so the
+            // user can locate the quote. Hook an open-quote function here later.
+          }
+        } catch (e) {
+          console.warn('processNotificationDeepLink failed:', e);
+        }
+      }, 250);
+    };
+
     function loadModule(name) {
       window.currentModule = name;
 
       if (!window.appInitialized) {
-        console.warn(`⏳ App still initializing. Cannot load "${name}" yet.`);
+        console.warn(`â³ App still initializing. Cannot load "${name}" yet.`);
 
         // Optional: Show a nice toast
         if (typeof Swal !== "undefined") {
@@ -661,13 +840,13 @@
             showConfirmButton: false
           });
         }
-        return; // ← BLOCK early navigation
+        return; // â† BLOCK early navigation
       }
 
       // Several startup paths can request Dashboard while the core cache is
       // still resolving. Do not fetch/render the same module twice in parallel.
       if (window._moduleLoadInFlight === name) {
-        console.warn("⏳ Module load already in progress:", name);
+        console.warn("â³ Module load already in progress:", name);
         return;
       }
       window._moduleLoadInFlight = name;
@@ -793,7 +972,7 @@
                 window.initMinMaxModule();
                 window.applyRolePermissions();
               } else {
-                console.warn("⚠️ initMinMaxModule function not found!");
+                console.warn("âš ï¸ initMinMaxModule function not found!");
               }
             }, 100);
           }
@@ -814,7 +993,7 @@
                 window.applyCategoryLock("filterQuoteCat");
               if (window.applyRolePermissions) window.applyRolePermissions();
             } else {
-              console.warn("⚠️ initQuoteMgmtModule function not found!");
+              console.warn("âš ï¸ initQuoteMgmtModule function not found!");
             }
           }
 
@@ -823,7 +1002,7 @@
               window.initQuoteReportModule();
               if (window.applyRolePermissions) window.applyRolePermissions();
             } else {
-              console.warn("⚠️ initQuoteReportModule function not found!");
+              console.warn("âš ï¸ initQuoteReportModule function not found!");
             }
           }
 
@@ -832,7 +1011,7 @@
               window.initLifecycleReportModule();
               if (window.applyRolePermissions) window.applyRolePermissions();
             } else {
-              console.warn("⚠️ initLifecycleReportModule function not found!");
+              console.warn("âš ï¸ initLifecycleReportModule function not found!");
             }
           }
 
@@ -1116,6 +1295,53 @@
             }, 200);
           }
 
+          // ===============================
+          // NOTIFICATIONS MODULE (Feature 1)
+          // ===============================
+          if (name === "Notifications") {
+            setTimeout(() => {
+              if (typeof window.NotificationsModule !== "undefined" &&
+                typeof window.NotificationsModule.init === "function") {
+                window.NotificationsModule.init();
+              }
+            }, 100);
+          }
+
+          // ===============================
+          // CHAT MODULE (Feature 2)
+          // ===============================
+          if (name === "Chat") {
+            setTimeout(() => {
+              if (typeof window.ChatModule !== "undefined" &&
+                typeof window.ChatModule.init === "function") {
+                window.ChatModule.init();
+              }
+            }, 100);
+          }
+
+          // ===============================
+          // CREATE PURCHASE ORDER MODULE (Feature 3)
+          // ===============================
+          if (name === "CreatePO") {
+            setTimeout(() => {
+              if (typeof window.CreatePOModule !== "undefined" &&
+                typeof window.CreatePOModule.init === "function") {
+                window.CreatePOModule.init();
+              }
+            }, 100);
+          }
+
+          // ===============================
+          // PURCHASE LIMITS MODULE (Feature 4)
+          // ===============================
+          if (name === "Limits") {
+            setTimeout(() => {
+              if (typeof window.LimitsModule !== "undefined" &&
+                typeof window.LimitsModule.init === "function") {
+                window.LimitsModule.init();
+              }
+            }, 100);
+          }
 
           if (typeof updateUI === "function") updateUI();
 
@@ -1127,6 +1353,9 @@
 
           // ENSURE THIS IS HERE:
           if (typeof hideLoading === "function") hideLoading();
+
+          // Process any deep-link opened from a notification (req / quote)
+          window.processNotificationDeepLink(name);
         })
         .withFailureHandler(function (err) {
           if (window._moduleLoadInFlight === name) {
@@ -1174,7 +1403,7 @@
 
       if (!checkEl) {
         // If the dashboard isn't ready yet, retry in 100ms
-        console.warn("⏳ Dashboard HTML not found, retrying init...");
+        console.warn("â³ Dashboard HTML not found, retrying init...");
         setTimeout(window.initDashboard, 100);
         return;
       }
@@ -1194,7 +1423,7 @@
             // --- NEW: Apply Role Permissions ---
             applyRolePermissions();
           } catch (err) {
-            console.error("❌ Rendering Error:", err);
+            console.error("âŒ Rendering Error:", err);
           }
         })
         .getRequirementsHistory();
@@ -1475,7 +1704,7 @@
       const isOffice = role === "office";
       const isSiteUser = role === "user" || role === "operator";
 
-      console.log("👤 User:", user.name, "| Role:", user.role, "| isAdmin:", isAdmin, "| isManager:", isManager, "| isOffice:", isOffice);
+      console.log("ðŸ‘¤ User:", user.name, "| Role:", user.role, "| isAdmin:", isAdmin, "| isManager:", isManager, "| isOffice:", isOffice);
 
       // Helper: set element visibility safely with correct display type
       function setVisible(el, visible, displayType) {
@@ -1548,7 +1777,7 @@
         // Guarantee navigation is active
         window.appInitialized = true;
         enableSidebarNavigation();
-        console.log("🔓 Full Admin Access Unlocked");
+        console.log("ðŸ”“ Full Admin Access Unlocked");
         return;
       }
 
@@ -1585,7 +1814,7 @@
 
         window.appInitialized = true;
         enableSidebarNavigation();
-        console.log("🔓 Manager Access Applied");
+        console.log("ðŸ”“ Manager Access Applied");
         return;
       }
 
@@ -1621,7 +1850,7 @@
 
         window.appInitialized = true;
         enableSidebarNavigation();
-        console.log("🔓 Office Access Applied");
+        console.log("ðŸ”“ Office Access Applied");
         return;
       }
 
@@ -1679,7 +1908,7 @@
 
       window.appInitialized = true;
       enableSidebarNavigation();
-      console.log("🔒 Site User Access Applied for site:", user.site);
+      console.log("ðŸ”’ Site User Access Applied for site:", user.site);
     };
 
     //////////////////////////////////////////////////////////////////////////////////
@@ -1726,7 +1955,7 @@
         pinEl.value = "";
         userIdEl.focus();
         userIdEl.click();
-        console.log("🎯 Login system ready. Focus on User ID.");
+        console.log("ðŸŽ¯ Login system ready. Focus on User ID.");
       }, 400);
 
       // Re-attach listeners
@@ -1905,7 +2134,7 @@
     };
 
     function startReconApp() {
-      console.log("🚀 startReconApp() started");
+      console.log("ðŸš€ startReconApp() started");
 
       const loader = document.getElementById("appLoader");
       const appUI = document.getElementById("app-wrapper");
@@ -1929,7 +2158,7 @@
       window.showStatus("Loading inventory and system data...");
 
       // Background Inventory Pre-load
-      console.log("🔄 Pre-loading Products / Inventory...");
+      console.log("ðŸ”„ Pre-loading Products / Inventory...");
       if (typeof window.initProductsModule === "function") {
         window.initProductsModule();
       }
@@ -1940,24 +2169,35 @@
       promises.push(new Promise(r => google.script.run.withSuccessHandler(d => { cachedSites = d || []; r(); }).withFailureHandler(r).getSiteData()));
       promises.push(new Promise(r => google.script.run.withSuccessHandler(s => { autoSelectedSite = s || ""; r(); }).withFailureHandler(r).getAutoSelectedSite()));
 
-      promises.push(new Promise(r => {
-        google.script.run.withSuccessHandler(allData => {
-          window.globalConfig = [
-            { feature: "reqEmailEnabled", status: allData.reqEmailEnabled },
-            { feature: "reqPdfEnabled", status: allData.reqPdfEnabled },
-            { feature: "quoEmailEnabled", status: allData.quoEmailEnabled },
-            { feature: "quoPdfEnabled", status: allData.quoPdfEnabled },
-          ];
-          console.log("⚙️ System Config Synchronized");
-          r();
-        }).withFailureHandler(r).getAdminData();
-      }));
+      promises.push((() => {
+        if (window.RECON_API && typeof window.RECON_API.syncGlobalConfig === "function") {
+          return window.RECON_API.syncGlobalConfig()
+            .then(() => {
+              console.log("⚙️ System Config Synchronized");
+            })
+            .catch((err) => {
+              console.warn("System config sync failed at boot:", err);
+            });
+        }
+        return new Promise(r => {
+          google.script.run.withSuccessHandler(allData => {
+            window.globalConfig = [
+              { feature: "reqEmailEnabled", status: allData.reqEmailEnabled },
+              { feature: "reqPdfEnabled", status: allData.reqPdfEnabled },
+              { feature: "quoEmailEnabled", status: allData.quoEmailEnabled },
+              { feature: "quoPdfEnabled", status: allData.quoPdfEnabled },
+            ];
+            console.log("⚙️ System Config Synchronized");
+            r();
+          }).withFailureHandler(r).getAdminData();
+        });
+      })());
 
       promises.push(new Promise(r => { google.script.run.withSuccessHandler(d => { window.peopleData = d || []; r(); }).withFailureHandler(r).getPeople(); }).catch(() => r()));
       promises.push(new Promise(r => { google.script.run.withSuccessHandler(d => { window.activeAssignmentsData = d || []; r(); }).withFailureHandler(r).getAllActiveAssignments(); }).catch(() => r()));
 
       Promise.all(promises).then(() => {
-        console.log("✅ All core promises resolved");
+        console.log("âœ… All core promises resolved");
 
         window.appInitialized = true;
         enableSidebarNavigation();
@@ -1986,15 +2226,15 @@
         loadModule("Dashboard");
       });
 
-      // Ultimate safety net — ensure user is never locked out even if network lags
+      // Ultimate safety net â€” ensure user is never locked out even if network lags
       setTimeout(() => {
         if (!window.appInitialized) {
-          console.warn("⏰ Safety net: Initializing app navigation");
+          console.warn("â° Safety net: Initializing app navigation");
           window.appInitialized = true;
           enableSidebarNavigation();
         }
         if (loader && loader.style.display !== "none") {
-          console.warn("⏰ Safety net: Forcing loader to hide");
+          console.warn("â° Safety net: Forcing loader to hide");
           loader.style.display = "none";
           if (appUI) appUI.style.display = "block";
           loadModule("Dashboard");
@@ -2015,7 +2255,7 @@
         return;
       }
 
-      console.log("🚀 Calling Backend for ID:", userIdEl.value);
+      console.log("ðŸš€ Calling Backend for ID:", userIdEl.value);
 
       // Use optional chaining (?.) so it won't crash if feedback/loader are null
       feedback?.classList.add("d-none");
@@ -2024,7 +2264,7 @@
       google.script.run
         .withSuccessHandler(function (response) {
           loader?.classList.add("d-none");
-          console.log("📥 Backend Response:", response);
+          console.log("ðŸ“¥ Backend Response:", response);
 
           if (response && response.success) {
             // 1. We create the "Badge" with the current time
@@ -2073,7 +2313,7 @@
         })
         .withFailureHandler(function (err) {
           loader.classList.add("d-none");
-          console.error("❌ Script Run Error:", err);
+          console.error("âŒ Script Run Error:", err);
           alert("System Error: " + err.message);
         })
         .verifyUserLogin(userIdEl.value, pinEl.value);
@@ -2087,7 +2327,7 @@
       return user.role === requiredRole;
     };
 
-    // ── AUTO-LOGOUT DISABLED ──────────────────────────────────────
+    // â”€â”€ AUTO-LOGOUT DISABLED â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Sessions now persist indefinitely (until manual logout via reconLogout).
     // The block below is intentionally disabled; kept for reference so it
     // can be re-enabled later if needed.
@@ -2102,7 +2342,7 @@
       const now = Date.now();
 
       if (now - user.lastActivity > INACTIVITY_LIMIT) {
-        console.log("🕒 Session expired due to inactivity.");
+        console.log("ðŸ•’ Session expired due to inactivity.");
         logoutUser();
       }
     }
@@ -2135,8 +2375,14 @@
 
       if (confirm(msg)) {
         // 1. Clear the persistent data
-        localStorage.removeItem("recon_user_secure");
-        localStorage.removeItem((location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "recon_auth_token_local" : "recon_auth_token");
+        if (window.RECON_API && typeof window.RECON_API.clearSessionStorage === "function") {
+          window.RECON_API.clearSessionStorage();
+        } else {
+          localStorage.removeItem("recon_user_secure");
+          try { sessionStorage.removeItem("recon_user_secure"); } catch (e) { }
+          if (window.RECON_API && RECON_API.clearToken) RECON_API.clearToken();
+          localStorage.removeItem((location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "recon_auth_token_local" : "recon_auth_token");
+        }
 
         // 2. Clear any active session variables in memory
         if (typeof cachedSites !== "undefined") cachedSites = null;
@@ -2146,9 +2392,9 @@
         if (mainContent) mainContent.innerHTML = "";
 
         // 4. Go to the new single-source login page instead of the legacy overlay
-        window.location.href = 'login.html';
+        window.location.replace('login.html');
 
-        console.log("🚪 User logged out successfully.");
+        console.log("ðŸšª User logged out successfully.");
       }
     };
 
@@ -2254,29 +2500,29 @@
     // 3. THE DEDICATED SITE LOCK FUNCTION
 
     window.applySiteLock = function (elementId, userSite) {
-      console.log("--- 🏁 START SITE LOCK CHECK for ID:", elementId, " ---");
+      console.log("--- ðŸ START SITE LOCK CHECK for ID:", elementId, " ---");
 
       const user = JSON.parse(localStorage.getItem("recon_user_secure"));
       if (!user) {
-        console.error("❌ ERROR: No user found in storage.");
+        console.error("âŒ ERROR: No user found in storage.");
         return;
       }
 
       // LOGIC: Only USER role gets locked if they have a 'site' assigned.
       if (user.role.toLowerCase() !== "user") {
-        console.log("🔓 Role is not USER. Skipping Site Lock.");
+        console.log("ðŸ”“ Role is not USER. Skipping Site Lock.");
         return;
       }
 
       if (!userSite) {
-        console.log("🔓 No Site assigned in 'Site' column. Skipping Site Lock.");
+        console.log("ðŸ”“ No Site assigned in 'Site' column. Skipping Site Lock.");
         return;
       }
 
       const targetEl = document.getElementById(elementId);
       if (!targetEl) {
         console.error(
-          "❌ ERROR: Dropdown '" + elementId + "' not found on this page.",
+          "âŒ ERROR: Dropdown '" + elementId + "' not found on this page.",
         );
         return;
       }
@@ -2296,14 +2542,14 @@
       }
 
       function executeSiteLockLogic(el, siteName, obs) {
-        console.log("🎯 ACTION: Locking dropdown to:", siteName);
+        console.log("ðŸŽ¯ ACTION: Locking dropdown to:", siteName);
 
         el.value = siteName;
 
         // Check if the set worked (case-sensitivity check)
         if (el.value !== siteName) {
           console.warn(
-            "⚠️ MISMATCH: '" + siteName + "' not found in dropdown list!",
+            "âš ï¸ MISMATCH: '" + siteName + "' not found in dropdown list!",
           );
         }
 
@@ -2314,7 +2560,7 @@
         // Trigger the change event so dependent dropdowns update
         el.dispatchEvent(new Event("change"));
 
-        console.log("✅ SITE LOCK SUCCESSFUL");
+        console.log("âœ… SITE LOCK SUCCESSFUL");
         if (obs) obs.disconnect(); // Stop watching once locked
       }
     };
@@ -2322,7 +2568,7 @@
     window.applyUserSiteDefaults = function () {
       const user = window.currentUser || (() => {
         try {
-          return JSON.parse(localStorage.getItem("recon_user_secure") || "null");
+          return JSON.parse(localStorage.getItem("recon_user_secure") || sessionStorage.getItem("recon_user_secure") || "null");
         } catch (error) {
           console.warn("Unable to read saved user for site defaults:", error);
           return null;
@@ -2330,12 +2576,22 @@
       })();
       const userSite = String(user?.site || "").trim();
       if (!userSite) return;
-      const isUserRole = String(user?.role || "").trim().toLowerCase() === "user";
+      const role = String(user?.role || "").trim().toLowerCase();
+      const isUserRole = role === "user";
+      const canChooseAllSites = ["admin", "manager", "office", "gm"].includes(role);
 
       document.querySelectorAll("select").forEach((select) => {
         const selectorId = String(select.id || "").toLowerCase();
         const selectorName = String(select.name || "").toLowerCase();
-        if (!/(site|sector)/.test(`${selectorId} ${selectorName}`)) return;
+        const selectorKey = `${selectorId} ${selectorName}`;
+        if (!/(site|sector|faena)/.test(selectorKey)) return;
+        if (canChooseAllSites && /filter/.test(selectorKey)) return;
+
+        const hasAllSitesOption = Array.from(select.options).some((option) => {
+          const val = String(option.value || "").trim().toLowerCase();
+          return val === "" || val === "all" || val === "all sites";
+        });
+        if (canChooseAllSites && hasAllSitesOption) return;
 
         const matchingOption = Array.from(select.options).find(
           (option) =>
@@ -2374,11 +2630,11 @@
     // 4. THE DEDICATED CATEGORY LOCK FUNCTION
     // Locks a category dropdown to a specific category for non-admin/manager users
     window.applyCategoryLock = function (elementId, userCategory) {
-      console.log("--- 🏁 START CATEGORY LOCK CHECK for ID:", elementId, " ---");
+      console.log("--- ðŸ START CATEGORY LOCK CHECK for ID:", elementId, " ---");
 
       const user = JSON.parse(localStorage.getItem("recon_user_secure"));
       if (!user) {
-        console.error("❌ ERROR: No user found in storage.");
+        console.error("âŒ ERROR: No user found in storage.");
         return;
       }
 
@@ -2386,19 +2642,19 @@
       // Office, User, and other roles get locked to their assigned category.
       const role = user.role.toLowerCase();
       if (role === "admin" || role === "manager") {
-        console.log("🔓 Role is Admin or Manager. Skipping Category Lock.");
+        console.log("ðŸ”“ Role is Admin or Manager. Skipping Category Lock.");
         return;
       }
 
       if (!userCategory) {
-        console.log("🔓 No Category assigned in 'Position' column. Skipping Category Lock.");
+        console.log("ðŸ”“ No Category assigned in 'Position' column. Skipping Category Lock.");
         return;
       }
 
       const targetEl = document.getElementById(elementId);
       if (!targetEl) {
         console.error(
-          "❌ ERROR: Dropdown '" + elementId + "' not found on this page.",
+          "âŒ ERROR: Dropdown '" + elementId + "' not found on this page.",
         );
         return;
       }
@@ -2418,14 +2674,14 @@
       }
 
       function executeCategoryLockLogic(el, catName, obs) {
-        console.log("🎯 ACTION: Locking category dropdown to:", catName);
+        console.log("ðŸŽ¯ ACTION: Locking category dropdown to:", catName);
 
         el.value = catName;
 
         // Check if the set worked (case-sensitivity check)
         if (el.value !== catName) {
           console.warn(
-            "⚠️ MISMATCH: '" + catName + "' not found in dropdown list!",
+            "âš ï¸ MISMATCH: '" + catName + "' not found in dropdown list!",
           );
         }
 
@@ -2436,7 +2692,7 @@
         // Trigger the change event so dependent dropdowns update
         el.dispatchEvent(new Event("change"));
 
-        console.log("✅ CATEGORY LOCK SUCCESSFUL");
+        console.log("âœ… CATEGORY LOCK SUCCESSFUL");
         if (obs) obs.disconnect(); // Stop watching once locked
       }
     };
@@ -2468,7 +2724,7 @@
         mainBtn.disabled = true;
       }
 
-      console.log("✨ UI Cleared successfully.");
+      console.log("âœ¨ UI Cleared successfully.");
     }
 
     function getGroupedQuotes(data) {
@@ -2499,8 +2755,8 @@
 
 
   </script>
-  <script src="api.js?v=25"></script>
-  <script charset="utf-8" src="js/gas-shim.js?v=25"></script>
+  <script src="api.js?v=30"></script>
+  <script charset="utf-8" src="js/gas-shim.js?v=30"></script>
   <script>
     window.reconBottomNavNavigate = function (moduleName, ev) {
       if (ev) ev.preventDefault();
@@ -2537,7 +2793,7 @@
         <button class="recon-btn-icon" onclick="window.toggleSidebar()" aria-label="Menu">
           <i class="bi bi-list"></i>
         </button>
-        <span class="recon-site-badge" id="reconMobileSiteBadge">—</span>
+        <span class="recon-site-badge" id="reconMobileSiteBadge">â€”</span>
       </div>
     </header>
 
@@ -2628,6 +2884,17 @@
                   <span class="sidebar-label" data-i18n="m_quote_report">Quotes Report</span>
                 </a>
 
+                <a id="nav-CreatePO" class="nav-link py-1 text-white-50 small" onclick="loadModule('CreatePO', this)"
+                  title="Purchase Orders">
+                  <i class="bi bi-file-earmark-pdf"></i>
+                  <span class="sidebar-label">Purchase Orders</span>
+                </a>
+                <a id="nav-Limits" class="nav-link py-1 text-white-50 small admin-only" onclick="loadModule('Limits', this)"
+                  title="Purchase Limits">
+                  <i class="bi bi-calculator"></i>
+                  <span class="sidebar-label">Purchase Limits</span>
+                </a>
+
               </div>
             </div>
 
@@ -2675,6 +2942,12 @@
                 <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSuppliers', this)"
                   title="Suppliers"><i class="bi bi-truck"></i><span class="sidebar-label"
                     data-i18n="m_supplier">Suppliers</span></a>
+                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSubAreas', this)"
+                  title="Sub Areas"><i class="bi bi-building"></i><span class="sidebar-label"
+                    data-i18n="m_subareas">Sub Areas</span></a>
+                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValCurrencies', this)"
+                  title="Currencies"><i class="bi bi-currency-exchange"></i><span class="sidebar-label"
+                    data-i18n="m_currencies">Currencies</span></a>
                 <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValUsers', this)" id="menuItemUsers"
                   title="Users"><i class="bi bi-people"></i><span class="sidebar-label"
                     data-i18n="lbl_users">Users</span></a>
@@ -2689,6 +2962,20 @@
                     class="bi bi-shield-lock"></i><span class="sidebar-label">Role Permissions</span></a>
               </div>
             </div>
+
+            <a id="nav-Notifications" class="nav-link py-1 text-white-50 small" onclick="loadModule('Notifications', this)"
+              title="In-App Notifications">
+              <i class="bi bi-bell"></i>
+              <span class="sidebar-label" data-i18n="m_notifications">Notifications</span>
+              <span id="notifNavBadge" class="badge bg-danger rounded-pill ms-auto" style="display:none;">0</span>
+            </a>
+
+            <a id="nav-Chat" class="nav-link py-1 text-white-50 small" onclick="loadModule('Chat', this)"
+              title="Chat">
+              <i class="bi bi-chat"></i>
+              <span class="sidebar-label" data-i18n="m_chat">Chat</span>
+              <span id="chatNavBadge" class="badge bg-danger rounded-pill ms-auto" style="display:none;">0</span>
+            </a>
 
             <div class="nav-item">
               <div class="nav-link text-white" data-bs-toggle="collapse" data-bs-target="#invSubmenu"
@@ -2824,9 +3111,9 @@
 
             <div class="nav-item">
               <a id="nav-GestionActivos" class="nav-link text-white" onclick="loadModule('GestionActivos', this)"
-                title="Gestión de Activos" style="cursor: pointer">
+                title="GestiÃ³n de Activos" style="cursor: pointer">
                 <i class="bi bi-truck"></i>
-                <span class="sidebar-label" data-i18n="lbl_asset_management">Gestión de Activos</span>
+                <span class="sidebar-label" data-i18n="lbl_asset_management">GestiÃ³n de Activos</span>
               </a>
             </div>
 
@@ -3141,7 +3428,7 @@
         <div class="mb-4">
           <label class="form-label small fw-bold text-muted d-block text-start" data-i18n="lbl_pin">PIN</label>
           <input type="password" id="inputPin" class="form-control form-control-lg text-center fw-bold" maxlength="4"
-            placeholder="••••" style="letter-spacing: 0.5rem" inputmode="numeric" pattern="[0-9]*" />
+            placeholder="â€¢â€¢â€¢â€¢" style="letter-spacing: 0.5rem" inputmode="numeric" pattern="[0-9]*" />
         </div>
 
         <div id="loginFeedback" class="alert alert-danger d-none p-2 small"></div>
@@ -3235,10 +3522,10 @@
                     data-qcol="currency">Currency</th>
                   <th class="text-end quote-col-xrate d-none" style="width: 90px" data-i18n="lbl_exchange_rate"
                     data-qcol="currency">Exch. Rate</th>
-                  <!-- 💰 QUOTED price it applies to and the derived
+                  <!-- ðŸ’° QUOTED price it applies to and the derived
                          NET unit price actually paid. Discount % + Transport are
                          quote-level: edited once in the bar below, shown once in
-                         the footer — never as per-line columns. -->
+                         the footer â€” never as per-line columns. -->
                   <th class="text-end" style="width: 150px" data-i18n="lbl_price">Price</th>
                   <th class="text-end" style="width: 130px" data-i18n="lbl_net_price">Net Unit</th>
                   <th class="text-end" style="width: 150px" data-i18n="lbl_total">Total</th>
@@ -3280,30 +3567,44 @@
               Tip: select rows, choose status, then click Apply
             </div>
           </div>
-          <div id="quoteEditDocBar" class="d-flex flex-wrap gap-2 align-items-center mt-2 border rounded p-2 bg-light">
-            <label class="mb-0 mb-1 small fw-semibold" data-i18n="lbl_supplier_quote_no">Supplier Quote No.: <span
-                class="text-danger">*</span></label>
-            <input id="quoteEditSupplierNo" type="text" class="form-control form-control-sm" style="max-width: 190px;"
-              placeholder="COT-2024-001" data-i18n-placeholder="quote_no_placeholder"
-              oninput="window.updateQuoteDocPreviews()" />
-            <div id="quoteEditDocDropzone"
-              class="d-flex flex-column justify-content-center px-2 py-1 rounded border border-success border-dashed text-success"
-              style="min-width:190px;cursor:pointer;" role="button" tabindex="0"
-              aria-label="Drop a supplier quotation PDF or image here, or browse" onclick="window.pickQuoteDoc()"
-              onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.pickQuoteDoc();}">
-              <span class="small fw-semibold text-center">
-                <i class="bi bi-file-earmark-arrow-up me-1"></i>
-                <span data-i18n="quote_doc_dropzone">Drop PDF or image here</span>
-              </span>
-              <span class="text-muted text-center" style="font-size:.68rem;" data-i18n="quote_doc_dropzone_hint">PDF,
-                PNG, JPG or WebP · max 10 MB</span>
+          <div id="quoteEditDocBar" class="gap-3 mt-2 border rounded p-2 bg-light">
+            <!-- Left column: Supplier Quote No + File Upload (as is) -->
+            <div class="d-flex flex-column gap-2 align-items-start flex-shrink-0">
+              <div class="d-flex align-items-center gap-2">
+                <label class="mb-0 mb-1 small fw-semibold" data-i18n="lbl_supplier_quote_no">Supplier Quote No.: <span
+                    class="text-danger">*</span></label>
+                <input id="quoteEditSupplierNo" type="text" class="form-control form-control-sm" style="max-width: 190px;"
+                  placeholder="COT-2024-001" data-i18n-placeholder="quote_no_placeholder"
+                  oninput="window.updateQuoteDocPreviews()" />
+              </div>
+              <div id="quoteEditDocDropzone"
+                class="d-flex flex-column justify-content-center px-2 py-1 rounded border border-success border-dashed text-success"
+                style="min-width:190px;cursor:pointer;" role="button" tabindex="0"
+                aria-label="Drop a supplier quotation PDF or image here, or browse" onclick="window.pickQuoteDoc()"
+                onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.pickQuoteDoc();}">
+                <span class="small fw-semibold text-center">
+                  <i class="bi bi-file-earmark-arrow-up me-1"></i>
+                  <span data-i18n="quote_doc_dropzone">Drop PDF or image here</span>
+                </span>
+                <span class="text-muted text-center" style="font-size:.68rem;" data-i18n="quote_doc_dropzone_hint">PDF,
+                  PNG, JPG or WebP · max 10 MB</span>
+              </div>
+              <input id="quoteEditDocFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" class="d-none"
+                onchange="window.handleQuoteDocFile(this)" />
+              <span id="quoteEditDocStatus" class="text-muted small ms-2"></span>
+              <span id="quoteEditDocScope" class="small w-100 text-muted ms-2"></span>
             </div>
-            <input id="quoteEditDocFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" class="d-none"
-              onchange="window.handleQuoteDocFile(this)" />
-            <span id="quoteEditDocStatus" class="text-muted small ms-2"></span>
-            <span id="quoteEditDocScope" class="small w-100 text-muted ms-2"></span>
+
+            <!-- Right column: Quote Note textbox with @-mention item references -->
+            <div class="d-flex flex-column gap-1 quote-note-wrap">
+              <label class="mb-0 small fw-semibold">Quote Note:</label>
+              <textarea id="quoteEditNote" class="form-control form-control-sm" rows="3"
+                placeholder="Type @ to reference an item (GEO, P/N, description)…"></textarea>
+              <div id="quoteNoteSuggest" class="quote-note-suggest d-none"
+                role="listbox" aria-label="Item suggestions"></div>
+            </div>
           </div>
-          <!-- 💰 Quote-level COMMERCIALS. One discount % for the whole supplier
+          <!-- ðŸ’° Quote-level COMMERCIALS. One discount % for the whole supplier
                  quote (applied to every line's price) + one transport charge
                  for the whole quote, so neither can ever be counted per-line. -->
           <div id="quoteEditFreightBar"
@@ -3330,7 +3631,7 @@
           <div class="mt-1 small text-muted" data-i18n="msg_quote_doc_autofill">
             Tick a line to apply the quote number and document above to it. Lines already carrying their own quote
             number and document are left untouched, so a supplier can quote part of the items in one file and the rest
-            in another. Use the upload and ✕ icons in a row to set a single line.
+            in another. Use the upload and âœ• icons in a row to set a single line.
           </div>
           <div class="mt-3 d-flex gap-2 align-items-center">
             <div class="ms-auto text-muted small" data-i18n="supplier_readonly_edit">
@@ -3606,7 +3907,6 @@
         </div>
         <div class="modal-body">
           <div class="mb-3">
-            <label>Proveedor</label>
             <label class="form-label fw-semibold">Mochila Destino</label>
             <select id="rec_mochila_select" class="form-select">
               <option value="">Cargando mochilas...</option>
@@ -3618,13 +3918,10 @@
             <input type="text" id="rec_proveedor" class="form-control">
           </div>
           <div class="mb-3">
-            <label>Litros</label>
-            <input type="number" id="rec_litros" class="form-control">
             <label class="form-label">Litros</label>
             <input type="number" id="rec_litros" class="form-control" min="0.01" step="0.01">
           </div>
           <div class="mb-3">
-            <label>Factura/Ref</label>
             <label class="form-label">Factura/Ref</label>
             <input type="text" id="rec_factura" class="form-control">
           </div>
@@ -3632,34 +3929,43 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
           <button type="button" id="btn_save_fuel_purchase" class="btn btn-primary" onclick="saveFuelPurchase(this)">
-            Guardar Recepción
+            Guardar RecepciÃ³n
           </button>
         </div>
 
         <div class="border-top p-3">
 
           <h6 class="fw-bold mb-3" data-i18n="fuel_last_receptions">
-            Últimas recepciones
+            Ãšltimas recepciones
           </h6>
 
           <!-- Filters -->
           <div class="row g-2 align-items-end mb-3">
 
             <div class="col-md-3">
+              <label class="form-label mb-1 small fw-semibold">
+                Mochila
+              </label>
+              <select id="fuel_purchase_tank_filter" class="form-select form-select-sm">
+                <option value="all">Todas las Mochilas</option>
+              </select>
+            </div>
+
+            <div class="col-md-2">
               <label class="form-label mb-1 small fw-semibold" data-i18n="date_from">
                 Desde
               </label>
               <input type="date" id="fuel_purchase_date_from" class="form-control form-control-sm">
             </div>
 
-            <div class="col-md-3">
+            <div class="col-md-2">
               <label class="form-label mb-1 small fw-semibold" data-i18n="date_to">
                 Hasta
               </label>
               <input type="date" id="fuel_purchase_date_to" class="form-control form-control-sm">
             </div>
 
-            <div class="col-md-3">
+            <div class="col-md-2">
               <label class="form-label mb-1 small fw-semibold" data-i18n="supplier">
                 Proveedor
               </label>
@@ -3670,7 +3976,7 @@
 
             <div class="col-md-3">
               <label class="form-label mb-1 small fw-semibold" data-i18n="invoice_reference">
-                Factura / Guía
+                Factura / GuÃ­a
               </label>
               <input type="text" id="fuel_purchase_invoice" class="form-control form-control-sm"
                 data-i18n-placeholder="search" placeholder="Buscar...">
@@ -3686,7 +3992,7 @@
                   <th data-i18n="date">Fecha</th>
                   <th data-i18n="supplier">Proveedor</th>
                   <th data-i18n="liters">Litros</th>
-                  <th data-i18n="invoice_reference">Factura / Guía</th>
+                  <th data-i18n="invoice_reference">Factura / GuÃ­a</th>
                   <th data-i18n="user">Usuario</th>
                   <th>Mochila</th>
                 </tr>
@@ -3862,7 +4168,7 @@
           var errDiv = document.createElement('div');
           errDiv.className = 'alert alert-danger position-fixed top-0 start-0 p-3 m-0';
           errDiv.style.cssText = 'z-index:9999;background:#dc3545;color:white;font-size:12px;max-width:400px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.3);';
-          errDiv.textContent = '⚠️ JavaScript Syntax Error\n\nThe app detected a syntax error in its code. This usually means:\n• A .html file was edited but not saved properly\n• Code wasn\'t re-deployed to Google Apps Script after editing\n• A third-party library failed to load\n\nPlease redeploy your app via Apps Script → Deploy → New Deployment.';
+          errDiv.textContent = 'âš ï¸ JavaScript Syntax Error\n\nThe app detected a syntax error in its code. This usually means:\nâ€¢ A .html file was edited but not saved properly\nâ€¢ Code wasn\'t re-deployed to Google Apps Script after editing\nâ€¢ A third-party library failed to load\n\nPlease redeploy your app via Apps Script â†’ Deploy â†’ New Deployment.';
           document.body.appendChild(errDiv);
         }
         return false; // Prevent default error handling
@@ -3880,6 +4186,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 
@@ -3913,27 +4220,27 @@
 
 
 
-  <script charset="utf-8" src="js/CreateReqJS.js?v=28"></script>
-  <script charset="utf-8" src="js/ViewEditReqJS.js?v=24"></script>
-  <script charset="utf-8" src="js/ProductsJS.js?v=24"></script>
+  <script charset="utf-8" src="js/CreateReqJS.js?v=30"></script>
+  <script charset="utf-8" src="js/ViewEditReqJS.js?v=31"></script>
+  <script charset="utf-8" src="js/ProductsJS.js?v=26"></script>
   <script charset="utf-8" src="js/MinMaxJS.js?v=22"></script>
-  <script charset="utf-8" src="js/i18n.js?v=22" charset="utf-8"></script>
-  <script charset="utf-8" src="js/AdminValJS.js?v=22"></script>
-  <script charset="utf-8" src="js/RFQJS.js?v=24"></script>
-  <script charset="utf-8" src="js/QuoteMgmtJS.js?v=25"></script>
+  <script charset="utf-8" src="js/i18n.js?v=25" charset="utf-8"></script>
+  <script charset="utf-8" src="js/AdminValJS.js?v=26"></script>
+  <script charset="utf-8" src="js/RFQJS.js?v=26"></script>
+  <script charset="utf-8" src="js/QuoteMgmtJS.js?v=28"></script>
   <script charset="utf-8" src="js/BundlesJS.js?v=22"></script>
-  <script charset="utf-8" src="js/InvMovJS.js?v=22"></script>
+  <script charset="utf-8" src="js/InvMovJS.js?v=24"></script>
   <script charset="utf-8" src="js/ChoicesJS.js?v=22"></script>
   <link rel="stylesheet" href="css/choices.css" />
   <script charset="utf-8" src="js/ImportInvJS.js?v=22"></script>
-  <script charset="utf-8" src="js/ScannerJS.js?v=22"></script>
+  <script charset="utf-8" src="js/ScannerJS.js?v=24"></script>
   <script charset="utf-8" src="js/AzureTestJS.js?v=22"></script>
-  <script charset="utf-8" src="js/SheetsSyncJS.js?v=23"></script>
+  <script charset="utf-8" src="js/SheetsSyncJS.js?v=25"></script>
   <script charset="utf-8" src="js/CreateBulkPOMACJS.js?v=22"></script>
   <script charset="utf-8" src="js/QuoteReportJS.js?v=22"></script>
   <script charset="utf-8" src="js/LifecycleReportJS.js?v=22"></script>
   <script charset="utf-8" src="js/DashboardJS.js?v=22"></script>
-  <script charset="utf-8" src="js/ControlCombustibleJS.js?v=24"></script>
+  <script charset="utf-8" src="js/ControlCombustibleJS.js?v=25"></script>
   <script charset="utf-8" src="js/StockJS.js?v=22"></script>
   <script charset="utf-8" src="js/VehicleTrackingJS.js?v=1"></script>
   <script charset="utf-8" src="js/FleetTrackingJS.js?v=1"></script>
@@ -3942,8 +4249,14 @@
   <script charset="utf-8" src="js/EditPinJS.js?v=22"></script>
   <script charset="utf-8" src="js/GestionActivosJS.js?v=22"></script>
   <script charset="utf-8" src="js/PermissionsJS.js?v=1"></script>
-  <script charset="utf-8" src="js/LabelsJS.js?v=24"></script>
-  <script charset="utf-8" src="js/BackgroundJobsJS.js?v=22"></script>
+  <script charset="utf-8" src="js/LabelsJS.js?v=25"></script>
+  <script charset="utf-8" src="js/BackgroundJobsJS.js?v=23"></script>
+  <script charset="utf-8" src="js/NotificationsJS.js?v=2"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+  <script charset="utf-8" src="js/ChatJS.js?v=3"></script>
+  <script charset="utf-8" src="js/CreatePOJS.js?v=3"></script>
+  <script charset="utf-8" src="js/LimitsJS.js?v=1"></script>
+  <script charset="utf-8" src="js/FloatingChatJS.js?v=1"></script>
 
   <!-- PWA Service Worker Registration & Install Handler -->
   <script>
@@ -4022,6 +4335,283 @@
     })();
   </script>
 
-</body>
+  <!-- =========================
+        SLIDE-OUT CHAT PANEL
+    ========================= -->
+  <div id="reconChatToast" class="position-fixed top-0 start-50 translate-middle-x mt-3" style="z-index: 1065;"></div>
 
+  <style>
+    /* Slide-out Chat Panel */
+    #floatingChatHead {
+      position: fixed !important;
+      bottom: 20px !important;
+      right: 20px !important;
+      z-index: 1060 !important;
+      width: 52px !important;
+      height: 52px !important;
+      border-radius: 50% !important;
+      background: #0d6efd !important;
+      border: 2px solid #fff !important;
+      box-shadow: 0 4px 16px rgba(0,0,0,.3) !important;
+      cursor: pointer !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      color: #fff !important;
+      font-size: 22px !important;
+      transition: transform .2s !important;
+    }
+    #floatingChatHead:hover { transform: scale(1.05) !important; }
+    #floatingChatHeadBadge {
+      position: absolute !important;
+      top: -6px !important;
+      right: -6px !important;
+      background: #dc3545 !important;
+      color: #fff !important;
+      border-radius: 50% !important;
+      min-width: 18px !important;
+      height: 18px !important;
+      display: none !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-size: 10px !important;
+      font-weight: bold !important;
+      border: 2px solid #fff !important;
+    }
+
+    /* Chat heads container (Messenger style) */
+    #floatingChatHeads {
+      position: fixed !important;
+      bottom: 90px !important;
+      right: 20px !important;
+      z-index: 1055 !important;
+      display: none;
+      flex-direction: column-reverse !important;
+      gap: 8px !important;
+      pointer-events: auto !important;
+    }
+    .chat-head {
+      position: relative !important;
+      width: 52px !important;
+      height: 52px !important;
+      border-radius: 50% !important;
+      background: #fff !important;
+      border: 1px solid #dee2e6 !important;
+      box-shadow: 0 4px 12px rgba(0,0,0,.2) !important;
+      overflow: hidden !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      cursor: pointer !important;
+      animation: headSlide .25s ease-out !important;
+    }
+    @keyframes headSlide {
+      from { opacity: 0; transform: translateY(20px) scale(.95); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .chat-head.has-unread {
+      border-color: #dc3545 !important;
+    }
+    .head-avatar {
+      width: 36px !important;
+      height: 36px !important;
+      border-radius: 50% !important;
+      object-fit: cover !important;
+    }
+    .head-avatar-initials {
+      width: 36px !important;
+      height: 36px !important;
+      border-radius: 50% !important;
+      background: #0d6efd !important;
+      color: #fff !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-weight: 600 !important;
+      font-size: 14px !important;
+    }
+    .head-unread-badge {
+      position: absolute !important;
+      top: 4px !important;
+      right: 4px !important;
+      background: #dc3545 !important;
+      color: #fff !important;
+      border-radius: 50% !important;
+      min-width: 16px !important;
+      height: 16px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-size: 9px !important;
+      font-weight: bold !important;
+      border: 2px solid #fff !important;
+    }
+    .head-close {
+      position: absolute !important;
+      top: -6px !important;
+      right: -6px !important;
+      background: #dc3545 !important;
+      border: none !important;
+      color: #fff !important;
+      width: 20px !important;
+      height: 20px !important;
+      border-radius: 50% !important;
+      cursor: pointer !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-size: 12px !important;
+      line-height: 1 !important;
+      box-shadow: 0 2px 4px rgba(0,0,0,.3) !important;
+    }
+
+    /* Chat window overlay */
+    #floatingChatWindow {
+      position: fixed !important;
+      bottom: 90px !important;
+      right: 90px !important;
+      z-index: 1050 !important;
+      width: 320px !important;
+      height: 420px !important;
+      background: #fff !important;
+      border: 1px solid #dee2e6 !important;
+      border-radius: 12px !important;
+      box-shadow: 0 8px 32px rgba(0,0,0,.25) !important;
+      display: none;
+      flex-direction: column !important;
+      overflow: hidden !important;
+    }
+    #floatingChatWindowHeader {
+      background: #0d6efd !important;
+      color: #fff !important;
+      padding: 10px 14px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+    }
+    #floatingChatWindowTitle {
+      font-weight: 600 !important;
+      font-size: 14px !important;
+    }
+    #floatingChatWindowClose {
+      background: rgba(255,255,255,.2) !important;
+      border: none !important;
+      color: #fff !important;
+      width: 24px !important;
+      height: 24px !important;
+      border-radius: 50% !important;
+      cursor: pointer !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-size: 14px !important;
+    }
+    #floatingChatWindowMessages {
+      flex: 1 !important;
+      overflow-y: auto !important;
+      background: #f8f9fa !important;
+      padding: 10px !important;
+      display: flex !important;
+      flex-direction: column-reverse !important;
+    }
+    .chat-window-empty {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      height: 100% !important;
+      color: #6c757d !important;
+      font-size: 13px !important;
+      text-align: center !important;
+      padding: 20px !important;
+    }
+    #floatingChatWindowInputArea {
+      border-top: 1px solid #dee2e6 !important;
+      padding: 8px 10px !important;
+      background: #fff !important;
+      display: flex !important;
+      gap: 6px !important;
+    }
+    #floatingChatWindowInput {
+      flex: 1 !important;
+      border: 1px solid #ced4da !important;
+      border-radius: 20px !important;
+      padding: 6px 12px !important;
+      font-size: 13px !important;
+      outline: none !important;
+    }
+    #floatingChatWindowInput:focus { border-color: #0d6efd !important; }
+    #floatingChatWindowSend {
+      background: #0d6efd !important;
+      border: none !important;
+      color: #fff !important;
+      width: 32px !important;
+      height: 32px !important;
+      border-radius: 50% !important;
+      cursor: pointer !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      font-size: 13px !important;
+    }
+    .msg-bubble {
+      max-width: 75% !important;
+      padding: 6px 10px !important;
+      border-radius: 12px !important;
+      font-size: 13px !important;
+      margin-bottom: 6px !important;
+      line-height: 1.4 !important;
+    }
+    .msg-bubble.me {
+      background: #0d6efd !important;
+      color: #fff !important;
+      align-self: flex-end !important;
+      border-bottom-right-radius: 2px !important;
+    }
+    .msg-bubble.them {
+      background: #fff !important;
+      color: #212529 !important;
+      border: 1px solid #dee2e6 !important;
+      align-self: flex-start !important;
+      border-bottom-left-radius: 2px !important;
+    }
+    .msg-meta {
+      font-size: 10px !important;
+      opacity: .7 !important;
+      margin-top: 2px !important;
+      text-align: right !important;
+    }
+    .msg-bubble.me .msg-meta { text-align: right !important; }
+    .msg-bubble.them .msg-meta { text-align: left !important; }
+  </style>
+
+  <!-- Messenger-style chat head -->
+  <div id="floatingChatHead" onclick="FloatingChatModule.toggleHeads()" title="Chat">
+    <i class="bi bi-chat"></i>
+    <span id="floatingChatHeadBadge" class="position-absolute top-0 right-0 translate-middle badge bg-danger rounded-pill" style="display:none; font-size: 10px;">0</span>
+  </div>
+
+  <!-- Container for chat heads -->
+  <div id="floatingChatHeads"></div>
+
+  <!-- Chat window -->
+  <div id="floatingChatWindow">
+    <div id="floatingChatWindowHeader">
+      <div id="floatingChatWindowTitle">Conversation</div>
+      <button id="floatingChatWindowClose" onclick="FloatingChatModule.closeHeadWindow(FloatingChatModule.currentHeadId)" title="Close"><i class="bi bi-x"></i></button>
+    </div>
+    <div id="floatingChatWindowMessages"></div>
+    <div id="floatingChatWindowInputArea">
+      <input type="text" id="floatingChatWindowInput" class="form-control form-control-sm" placeholder="Message..." onkeypress="if(event.key==='Enter') FloatingChatModule.sendWindowMessage(FloatingChatModule.currentHeadId)">
+      <button id="floatingChatWindowSend" onclick="FloatingChatModule.sendWindowMessage(FloatingChatModule.currentHeadId)"><i class="bi bi-send"></i></button>
+    </div>
+  </div>
+
+  <!-- Mobile toggle button -->
+  <button id="reconChatPanelMobileToggle" onclick="FloatingChatModule.toggleHeads()" title="Chat">
+    <i class="bi bi-chat"></i>
+    <span id="reconChatPanelBadge" class="position-absolute top-0 right-0 translate-middle badge bg-danger rounded-pill" style="display:none; font-size: 10px;">0</span>
+  </button>
+</body>
 </html>
+
+

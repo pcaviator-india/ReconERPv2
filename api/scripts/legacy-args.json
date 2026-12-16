@@ -65,7 +65,7 @@
   "updateQuoteWithItems": [{ "quoteId": "Q1", "items": [] }],
   "markQuoteDeleted": ["Q1"],
   "updateRequirementOnSheetWithItemStatuses": [[{ "itemId": 1, "status": "issued" }]],
-  "updateRequirementOnSheetWithRecipient": [{ "orderId": "DRAFT-TEST", "recipient": "admin@recon.local" }],
+  "updateRequirementOnSheetWithRecipient": ["DRAFT-TEST", { "emails": "admin@recon.local" }, [], "admin@recon.local"],
   "processMassOrders": [[]],
   "updateValidationItem": [{ "geo": "GEO-0001", "status": "ok" }],
   "bgEnqueueJob": ["REQ", "REF-1", "Test job", "admin@recon.local"],

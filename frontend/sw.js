@@ -2,7 +2,7 @@
  * RECON ERP — Progressive Web App Service Worker
  */
 
-const CACHE_NAME = 'recon-erp-v13';
+const CACHE_NAME = 'recon-erp-v26';
 
 const STATIC_ASSETS = [
   '/',
@@ -119,9 +119,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. App scripts (.js) & styles (.css): Network-First with Cache Fallback
+  // 4. App scripts (.js), styles (.css) & HTML partials (.html): Network-First with Cache Fallback
   // Always fetch the freshest application code when online; fall back to cache when offline
-  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.startsWith('/js/')) {
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.html') || url.pathname.startsWith('/js/')) {
     event.respondWith(
       fetch(req)
         .then((networkResponse) => {

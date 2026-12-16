@@ -105,9 +105,10 @@ window.initDashboard = function () {
 
   console.log(`🚀 Dashboard v2 Init → Role: ${role} | Site: ${site} | Category: ${userCategory}`);
 
-  google.script.run
-    .withSuccessHandler(function (history) {
-      let data = history || [];
+  (async function () {
+    try {
+      const historyRes = await RECON_API.getRequirementsHistory();
+      let data = historyRes || [];
 
       let isFiltered = false;
       let filterMessage = "";
@@ -147,19 +148,75 @@ window.initDashboard = function () {
           sites.map(s => `<option value="${s}">${s}</option>`).join('');
       }
 
-      google.script.run
-        .withSuccessHandler(function (stockData) {
-          DashboardUI.renderAll(data, user, stockData || []);
-        })
-        .withFailureHandler(function () {
-          DashboardUI.renderAll(data, user, []);
-        })
-        .getFullStockData();
-    })
-    .withFailureHandler(err => {
+      let stockData = [];
+      try {
+        const stockRes = await RECON_API.getFullStockData();
+        stockData = Array.isArray(stockRes) ? stockRes : (stockRes && stockRes.data ? stockRes.data : []);
+      } catch (stockErr) {
+        console.error("Failed to load stock data:", stockErr);
+        stockData = [];
+      }
+
+      DashboardUI.renderAll(data, user, stockData);
+    } catch (err) {
       console.error("❌ Failed to load dashboard data:", err);
-    })
-    .getRequirementsHistory();
+      // Fallback to legacy gas-shim path
+      google.script.run
+        .withSuccessHandler(function (history) {
+          let data = history || [];
+          let isFiltered = false;
+          let filterMessage = "";
+
+          if (role === "user" && site) {
+            data = data.filter(r =>
+              String(r.faena || r.site || "").toLowerCase() === site.toLowerCase()
+            );
+            isFiltered = true;
+            filterMessage = `Showing only <strong>${site}</strong> data`;
+          }
+          else if (role === "office" && userCategory) {
+            data = data.filter(r =>
+              String(r.category || "").toLowerCase().includes(userCategory)
+            );
+            isFiltered = true;
+            filterMessage = `Showing only <strong>${userCategory}</strong> category`;
+          }
+
+          window._dashFullData = data;
+
+          const notice = document.getElementById("filter-notice");
+          if (notice) {
+            if (isFiltered) {
+              notice.classList.remove("d-none");
+              document.getElementById("filter-text").innerHTML = filterMessage;
+            } else {
+              notice.classList.add("d-none");
+            }
+          }
+
+          const siteSelect = document.getElementById("dashFilterSite");
+          if (siteSelect) {
+            const sites = [...new Set(data.map(r => r.faena || r.site || "Unknown").filter(Boolean))];
+            sites.sort();
+            siteSelect.innerHTML = '<option value="all">All Sites</option>' +
+              sites.map(s => `<option value="${s}">${s}</option>`).join('');
+          }
+
+          google.script.run
+            .withSuccessHandler(function (stockData) {
+              DashboardUI.renderAll(data, user, stockData || []);
+            })
+            .withFailureHandler(function () {
+              DashboardUI.renderAll(data, user, []);
+            })
+            .getFullStockData();
+        })
+        .withFailureHandler(err => {
+          console.error("❌ Failed to load dashboard data:", err);
+        })
+        .getRequirementsHistory();
+    }
+  })();
 };
 
 // =============================================

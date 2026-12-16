@@ -15,12 +15,36 @@ window.fuelDropdownCache = {
 
 function ccEl(id) { return document.getElementById(id); }
 
-function isElevatedUser() {
+function getFuelUser() {
   try {
-    const u = JSON.parse(localStorage.getItem('recon_user_secure') || '{}');
-    const r = String(u.role || '').toLowerCase();
-    return r === 'admin' || r === 'manager';
-  } catch (e) { return false; }
+    return JSON.parse(localStorage.getItem('recon_user_secure') || '{}');
+  } catch (e) {
+    return {};
+  }
+}
+
+function isElevatedUser() {
+  const u = getFuelUser();
+  const r = String(u.role || '').trim().toLowerCase();
+  return r === 'admin' || r === 'administrator' || r.includes('admin') || r === 'gm' || r === 'manager';
+}
+
+function getFuelPermissions() {
+  const u = getFuelUser();
+  const r = String(u.role || '').trim().toLowerCase();
+  const isAdminOrGm = r === 'admin' || r === 'administrator' || r.includes('admin') || r === 'gm';
+  if (isAdminOrGm) {
+    return { canView: true, canEdit: true, canManageTanks: true };
+  }
+  const perms = window.userPerms || u.permissions || {};
+  const fuelPerm = perms && perms.fuel;
+  const canView = fuelPerm ? (fuelPerm.can_view !== false && fuelPerm.can_view !== 0) : true;
+  const canEdit = fuelPerm ? (fuelPerm.can_edit !== false && fuelPerm.can_edit !== 0) : true;
+  return {
+    canView,
+    canEdit,
+    canManageTanks: r === 'manager' && canEdit
+  };
 }
 
 // ============================================================
@@ -29,11 +53,32 @@ function isElevatedUser() {
 
 window.initControlCombustible = async function () {
   try {
-    const elevated = isElevatedUser();
-
-    // Show admin button for admin/manager
+    const perms = getFuelPermissions();
     const adminBtn = ccEl('cc_admin_btn');
-    if (adminBtn && elevated) adminBtn.classList.remove('d-none');
+    const receiveBtn = ccEl('cc_btn_receive');
+    const saveEntryBtn = ccEl('btn_save_fuel_entry');
+    const savePurchaseBtn = ccEl('btn_save_fuel_purchase');
+
+    if (!perms.canView) {
+      const noAlert = ccEl('cc_no_mochila_alert');
+      const mainContent = ccEl('cc_main_content');
+      if (noAlert) {
+        if (ccEl('cc_no_mochila_msg')) {
+          ccEl('cc_no_mochila_msg').textContent = 'No tiene permisos para ver Control de Combustible.';
+        }
+        noAlert.classList.remove('d-none');
+      }
+      if (mainContent) mainContent.classList.add('d-none');
+      if (receiveBtn) receiveBtn.classList.add('d-none');
+      if (adminBtn) adminBtn.classList.add('d-none');
+      if (ccEl('cc_mochila_subtitle')) ccEl('cc_mochila_subtitle').textContent = 'Acceso restringido';
+      return;
+    }
+
+    // Show admin button only for elevated users with manage permission
+    if (adminBtn) {
+      adminBtn.classList.toggle('d-none', !perms.canManageTanks);
+    }
 
     // Load all data in parallel
     const [sitesRes, movementValRes, peopleRes, mochilaRes] = await Promise.all([
@@ -63,7 +108,7 @@ window.initControlCombustible = async function () {
       const mainContent = ccEl('cc_main_content');
       if (noAlert) {
         try {
-          const u = JSON.parse(localStorage.getItem('recon_user_secure') || '{}');
+          const u = getFuelUser();
           const site = u.site || 'su faena';
           ccEl('cc_no_mochila_msg').textContent =
             `Su faena (${site}) no tiene mochilas registradas actualmente. Contacte a Bodega Central o Administración para habilitar una mochila.`;
@@ -71,16 +116,23 @@ window.initControlCombustible = async function () {
         noAlert.classList.remove('d-none');
       }
       if (mainContent) mainContent.classList.add('d-none');
+      if (receiveBtn) receiveBtn.classList.add('d-none');
       if (ccEl('cc_mochila_subtitle')) ccEl('cc_mochila_subtitle').textContent = 'Sin mochilas registradas';
       return;
     }
 
-    // Populate mochila selector
+    // Apply edit permissions to action buttons
+    if (receiveBtn) receiveBtn.classList.toggle('d-none', !perms.canEdit);
+    if (saveEntryBtn) saveEntryBtn.disabled = !perms.canEdit;
+    if (savePurchaseBtn) savePurchaseBtn.disabled = !perms.canEdit;
+
+    // Set active mochila to first by default before populating selectors
+    window.fuelActiveTank = window.fuelMochilas[0];
+
+    // Populate mochila selectors
     populateMochilaSelector();
     populateEntryTankSelector();
-
-    // Set active mochila to first by default
-    window.fuelActiveTank = window.fuelMochilas[0];
+    populatePurchaseTankFilter();
     updateSubtitle();
 
     populateProyectoDropdown();
@@ -107,11 +159,17 @@ window.initControlCombustible = async function () {
 function populateMochilaSelector() {
   const sel = ccEl('cc_mochila_select');
   if (!sel) return;
-  sel.innerHTML = window.fuelMochilas.map(t => {
-    const label = `${t.name} — ${t.site} (${t.tank_code})`;
-    return `<option value="${t.id}">${label}</option>`;
-  }).join('');
-  if (window.fuelMochilas.length > 0) sel.value = window.fuelMochilas[0].id;
+  const previousValue = sel.value;
+  sel.innerHTML = `<option value="all">Todas las Mochilas</option>` +
+    window.fuelMochilas.map(t => {
+      const label = `${t.name} — ${t.site} (${t.tank_code})`;
+      return `<option value="${t.id}">${label}</option>`;
+    }).join('');
+  if (previousValue && (previousValue === 'all' || window.fuelMochilas.some(t => String(t.id) === String(previousValue)))) {
+    sel.value = previousValue;
+  } else if (window.fuelMochilas.length > 0) {
+    sel.value = String(window.fuelMochilas[0].id);
+  }
 }
 
 function populateEntryTankSelector() {
@@ -126,16 +184,29 @@ function populateEntryTankSelector() {
 function onMochilaChange() {
   const sel = ccEl('cc_mochila_select');
   if (!sel) return;
-  const id = parseInt(sel.value, 10);
-  window.fuelActiveTank = window.fuelMochilas.find(t => t.id === id) || window.fuelMochilas[0];
+  if (sel.value === 'all' || !sel.value) {
+    window.fuelActiveTank = null;
+  } else {
+    const id = parseInt(sel.value, 10);
+    window.fuelActiveTank = window.fuelMochilas.find(t => t.id === id) || window.fuelMochilas[0] || null;
+  }
+  const modalTankFilter = ccEl('fuel_purchase_tank_filter');
+  if (modalTankFilter) {
+    modalTankFilter.value = window.fuelActiveTank ? String(window.fuelActiveTank.id) : 'all';
+  }
   updateSubtitle();
   refreshBalance();
   refreshFuelHistory();
+  loadFuelPurchaseData();
 }
 
 function updateSubtitle() {
   const sub = ccEl('cc_mochila_subtitle');
-  if (!sub || !window.fuelActiveTank) return;
+  if (!sub) return;
+  if (!window.fuelActiveTank) {
+    sub.textContent = `Todas las mochilas (${window.fuelMochilas.length})`;
+    return;
+  }
   const t = window.fuelActiveTank;
   sub.textContent = `${t.name} · ${t.site} · ${t.tank_code}`;
 }
@@ -259,7 +330,11 @@ async function validateOdometer(assetId, tipoActivo, km) {
 // ============================================================
 
 async function saveFuelEntry(btnElement) {
-  const user = (() => { try { return JSON.parse(localStorage.getItem('recon_user_secure') || '{}'); } catch (e) { return {}; } })();
+  if (!getFuelPermissions().canEdit) {
+    Swal.fire('Sin Permiso', 'No tiene permisos para registrar dispensación de combustible.', 'error');
+    return;
+  }
+  const user = getFuelUser();
 
   const proyecto = ccEl('fuel_proyecto')?.value;
   const tipoActivo = ccEl('fuel_asset_type')?.value;
@@ -398,6 +473,15 @@ function formatFuelDate(str) {
   return `${y}-${m}-${day} ${h}:${min}`;
 }
 
+function toLocalDateKey(str) {
+  const d = parseFuelDate(str);
+  if (!d || isNaN(d.getTime()) || d.getTime() === 0) return '';
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dy = String(d.getDate()).padStart(2, '0');
+  return `${y}-${mo}-${dy}`;
+}
+
 window.refreshFuelHistory = async function () {
   try {
     const tankId = window.fuelActiveTank ? window.fuelActiveTank.id : null;
@@ -470,12 +554,8 @@ function applyFilters() {
   const filtered = (window.fuelHistoryCache || []).filter(r => {
     let matchDate = true;
     if (dateFrom || dateTo) {
-      const d = parseFuelDate(r[0]);
-      if (d && !isNaN(d.getTime()) && d.getTime() !== 0) {
-        const y = d.getFullYear();
-        const mo = String(d.getMonth() + 1).padStart(2, '0');
-        const dy = String(d.getDate()).padStart(2, '0');
-        const rowDate = `${y}-${mo}-${dy}`;
+      const rowDate = toLocalDateKey(r[0]);
+      if (rowDate) {
         if (dateFrom && rowDate < dateFrom) matchDate = false;
         if (dateTo && rowDate > dateTo) matchDate = false;
       }
@@ -508,13 +588,67 @@ function clearFilters() {
 // FUEL PURCHASE / RECEPTION
 // ============================================================
 
-function loadFuelPurchaseData() {
-  const tankId = window.fuelActiveTank ? window.fuelActiveTank.id : null;
+/**
+ * Normalize purchase rows from either /api/v1/fuel/purchases (positional arrays)
+ * or /legacy/getFuelPurchaseHistory (objects) into a uniform object shape.
+ */
+function normalizeFuelPurchaseRow(row) {
+  if (Array.isArray(row)) {
+    const rawDate = row[0] || '';
+    return {
+      id: row[6] ?? null,
+      tank_id: row[7] !== undefined && row[7] !== null ? Number(row[7]) : null,
+      fecha: formatFuelDate(rawDate),
+      fechaISO: rawDate,
+      proveedor: row[1] || '',
+      litros: row[2] ?? '',
+      factura: row[3] || '',
+      usuario: row[4] || '',
+      tank_name: row[5] || ''
+    };
+  }
+  if (row && typeof row === 'object') {
+    const rawDate = row.fechaISO || row.fecha || row.purchase_date || '';
+    return {
+      id: row.id ?? null,
+      tank_id: row.tank_id !== undefined && row.tank_id !== null ? Number(row.tank_id) : null,
+      fecha: formatFuelDate(row.fecha || rawDate),
+      fechaISO: rawDate,
+      proveedor: row.proveedor || '',
+      litros: row.litros ?? '',
+      factura: row.factura || '',
+      usuario: row.usuario || row.user_name || '',
+      tank_name: row.tank_name || ''
+    };
+  }
+  return null;
+}
+
+function getPurchaseFilterTankId() {
+  const sel = ccEl('fuel_purchase_tank_filter');
+  if (sel && sel.options && sel.options.length > 0) {
+    const val = sel.value;
+    if (!val || val === 'all') return null;
+    const parsed = parseInt(val, 10);
+    return isNaN(parsed) ? null : parsed;
+  }
+  return window.fuelActiveTank ? window.fuelActiveTank.id : null;
+}
+
+function populatePurchaseTankFilter() {
+  const sel = ccEl('fuel_purchase_tank_filter');
+  if (!sel) return;
+  sel.innerHTML = `<option value="all">Todas las Mochilas</option>` +
+    window.fuelMochilas.map(t => `<option value="${t.id}">${t.name} (${t.site})</option>`).join('');
+  sel.value = window.fuelActiveTank ? String(window.fuelActiveTank.id) : 'all';
+}
+
+function loadFuelPurchaseData(overrideTankId) {
+  const tankId = overrideTankId !== undefined ? overrideTankId : getPurchaseFilterTankId();
   window.RECON_API.getFuelPurchaseHistory(tankId)
     .then(data => {
-      // Normalize: new API returns objects, legacy returns objects too
-      let arr = data || [];
-      if (!Array.isArray(arr)) arr = [];
+      const rawArr = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : []);
+      const arr = rawArr.map(normalizeFuelPurchaseRow).filter(Boolean);
       window.fuelPurchaseHistory = arr;
       populateSupplierFilter(arr);
       loadFuelPurchaseHistory();
@@ -527,16 +661,27 @@ function loadFuelPurchaseHistory() {
   const dateTo = ccEl('fuel_purchase_date_to')?.value || '';
   const supplier = ccEl('fuel_purchase_supplier')?.value || '';
   const invoice = (ccEl('fuel_purchase_invoice')?.value || '').trim().toLowerCase();
+  const selectedTankId = getPurchaseFilterTankId();
+  const selectedTank = selectedTankId ? window.fuelMochilas.find(t => t.id === selectedTankId) : null;
   const tbody = ccEl('fuel_purchase_history_body');
   if (!tbody) return;
 
   let data = window.fuelPurchaseHistory || [];
 
   data = data.filter(row => {
+    if (selectedTankId !== null) {
+      if (row.tank_id !== null && row.tank_id !== undefined) {
+        if (Number(row.tank_id) !== selectedTankId) return false;
+      } else if (selectedTank && row.tank_name && row.tank_name !== selectedTank.name) {
+        return false;
+      }
+    }
     if (dateFrom || dateTo) {
-      const rowDate = new Date(row.fechaISO || row.fecha || '');
-      if (dateFrom) { const fromDate = new Date(dateFrom); if (rowDate < fromDate) return false; }
-      if (dateTo) { const toDate = new Date(dateTo); toDate.setHours(23, 59, 59, 999); if (rowDate > toDate) return false; }
+      const rowDate = toLocalDateKey(row.fechaISO || row.fecha);
+      if (rowDate) {
+        if (dateFrom && rowDate < dateFrom) return false;
+        if (dateTo && rowDate > dateTo) return false;
+      }
     }
     if (supplier && row.proveedor !== supplier) return false;
     if (invoice && !(row.factura || '').toLowerCase().includes(invoice)) return false;
@@ -552,7 +697,7 @@ function loadFuelPurchaseHistory() {
     <tr>
       <td data-label="Fecha">${row.fecha || ''}</td>
       <td data-label="Proveedor">${row.proveedor || ''}</td>
-      <td data-label="Litros">${row.litros || ''}</td>
+      <td data-label="Litros">${row.litros !== '' && row.litros !== undefined && row.litros !== null ? row.litros : ''}</td>
       <td data-label="Factura">${row.factura || ''}</td>
       <td data-label="Usuario">${row.usuario || ''}</td>
       <td data-label="Mochila"><span class="badge bg-warning text-dark">${row.tank_name || ''}</span></td>
@@ -563,18 +708,31 @@ function loadFuelPurchaseHistory() {
 function populateSupplierFilter(data) {
   const supplierSelect = ccEl('fuel_purchase_supplier');
   if (!supplierSelect) return;
+  const currentValue = supplierSelect.value;
   const suppliers = [...new Set(data.map(row => row.proveedor).filter(s => s && s.trim() !== ''))];
   supplierSelect.innerHTML = `<option value="">Todos</option>` +
     suppliers.sort().map(proveedor => `<option value="${proveedor}">${proveedor}</option>`).join('');
+  if (currentValue && suppliers.includes(currentValue)) {
+    supplierSelect.value = currentValue;
+  }
 }
 
 function setupModalListeners() {
   const fuelReceptionModal = ccEl('modalFuelReception');
   if (fuelReceptionModal && !fuelReceptionModal.dataset.historyListener) {
-    fuelReceptionModal.addEventListener('shown.bs.modal', function () {
-      // Populate mochila select in modal
+    fuelReceptionModal.addEventListener('show.bs.modal', function () {
       populateReceptionMochilaSelect();
+      populatePurchaseTankFilter();
+    });
+    fuelReceptionModal.addEventListener('shown.bs.modal', function () {
+      // Ensure tank selectors are populated and refresh purchase history for selected tank
+      populateReceptionMochilaSelect();
+      populatePurchaseTankFilter();
       loadFuelPurchaseHistory();
+      loadFuelPurchaseData(getPurchaseFilterTankId());
+    });
+    ccEl('fuel_purchase_tank_filter')?.addEventListener('change', function () {
+      loadFuelPurchaseData(getPurchaseFilterTankId());
     });
     ccEl('fuel_purchase_date_from')?.addEventListener('change', loadFuelPurchaseHistory);
     ccEl('fuel_purchase_date_to')?.addEventListener('change', loadFuelPurchaseHistory);
@@ -594,6 +752,10 @@ function populateReceptionMochilaSelect() {
 }
 
 function saveFuelPurchase(btnElement) {
+  if (!getFuelPermissions().canEdit) {
+    Swal.fire('Sin Permiso', 'No tiene permisos para registrar compras de combustible.', 'error');
+    return;
+  }
   const proveedor = ccEl('rec_proveedor')?.value?.trim();
   const litros = ccEl('rec_litros')?.value?.trim();
   const factura = ccEl('rec_factura')?.value?.trim();
@@ -628,7 +790,7 @@ function saveFuelPurchase(btnElement) {
       if (ccEl('rec_factura')) ccEl('rec_factura').value = '';
       Swal.fire('Éxito', 'Compra de combustible registrada en Mochila', 'success');
       refreshBalance();
-      loadFuelPurchaseData();
+      loadFuelPurchaseData(getPurchaseFilterTankId());
     })
     .catch(err => {
       Swal.fire('Error', err.message || 'No se pudo guardar la compra.', 'error');
@@ -645,13 +807,23 @@ function saveFuelPurchase(btnElement) {
 // ADMIN MOCHILAS MODAL
 // ============================================================
 
-async function openAdminMochilas() {
-  // Refresh mochilas list
-  try {
-    const res = await window.RECON_API.getFuelTanks();
-    window.fuelMochilas = ((res && res.data) ? res.data : (Array.isArray(res) ? res : [])).filter(t => true);
+async function refreshAdminMochilasState() {
+  const res = await window.RECON_API.getFuelTanks();
+  const allTanks = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
+  window.fuelMochilas = allTanks.filter(t => t.is_active !== 0);
+  renderAdminMochilasList(allTanks);
+  populateMochilaSelector();
+  populateEntryTankSelector();
+  populatePurchaseTankFilter();
+}
 
-    renderAdminMochilasList();
+async function openAdminMochilas() {
+  if (!getFuelPermissions().canManageTanks) {
+    Swal.fire('Sin Permiso', 'Solo Administración o Gerencia puede administrar mochilas.', 'error');
+    return;
+  }
+  try {
+    await refreshAdminMochilasState();
 
     // Populate site select
     const siteSel = ccEl('new_mochila_site');
@@ -667,10 +839,11 @@ async function openAdminMochilas() {
   }
 }
 
-function renderAdminMochilasList() {
+function renderAdminMochilasList(tanksList) {
   const container = ccEl('admin_mochilas_list');
   if (!container) return;
-  if (!window.fuelMochilas || !window.fuelMochilas.length) {
+  const list = Array.isArray(tanksList) ? tanksList : (window.fuelMochilas || []);
+  if (!list.length) {
     container.innerHTML = '<p class="text-muted">No hay mochilas registradas.</p>';
     return;
   }
@@ -681,7 +854,7 @@ function renderAdminMochilasList() {
         <tr><th>ID</th><th>Sitio</th><th>Código</th><th>Nombre</th><th>Capacidad (L)</th><th>Tipo</th><th>Estado</th><th></th></tr>
       </thead>
       <tbody>
-        ${window.fuelMochilas.map(t => `
+        ${list.map(t => `
           <tr class="${t.is_active ? '' : 'table-secondary text-muted'}">
             <td data-label="ID">${t.id}</td>
             <td data-label="Sitio">${t.site}</td>
@@ -704,17 +877,23 @@ function renderAdminMochilasList() {
 }
 
 async function toggleMochilaActive(id, newActive) {
+  if (!getFuelPermissions().canManageTanks) {
+    Swal.fire('Sin Permiso', 'Solo Administración o Gerencia puede modificar mochilas.', 'error');
+    return;
+  }
   try {
     await window.RECON_API.updateFuelTank(id, { is_active: newActive });
-    const res = await window.RECON_API.getFuelTanks();
-    window.fuelMochilas = ((res && res.data) ? res.data : (Array.isArray(res) ? res : []));
-    renderAdminMochilasList();
+    await refreshAdminMochilasState();
   } catch (e) {
     Swal.fire('Error', e.message, 'error');
   }
 }
 
 async function submitNewMochila() {
+  if (!getFuelPermissions().canManageTanks) {
+    Swal.fire('Sin Permiso', 'Solo Administración o Gerencia puede crear mochilas.', 'error');
+    return;
+  }
   const site = ccEl('new_mochila_site')?.value;
   const tank_code = (ccEl('new_mochila_code')?.value || '').trim();
   const name = (ccEl('new_mochila_name')?.value || '').trim();
@@ -734,14 +913,7 @@ async function submitNewMochila() {
     if (ccEl('new_mochila_name')) ccEl('new_mochila_name').value = '';
     if (ccEl('new_mochila_cap')) ccEl('new_mochila_cap').value = '';
 
-    // Refresh list
-    const res = await window.RECON_API.getFuelTanks();
-    window.fuelMochilas = ((res && res.data) ? res.data : (Array.isArray(res) ? res : []));
-    renderAdminMochilasList();
-
-    // Refresh selectors in main view
-    populateMochilaSelector();
-    populateEntryTankSelector();
+    await refreshAdminMochilasState();
 
     Swal.fire('¡Registrado!', 'Mochila creada exitosamente.', 'success');
   } catch (e) {

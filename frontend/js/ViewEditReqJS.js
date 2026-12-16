@@ -438,7 +438,7 @@ window.applyReqViewVisibility_ = function() {
 window.reqCardEdit = function(ev, orderId) {
   if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
   orderId = String(orderId);
-  if (window.pendingEditOrderId === orderId) {
+  if (isReqEditPending(orderId)) {
     if (window.Swal) {
       Swal.fire({
         icon: 'warning',
@@ -484,6 +484,23 @@ window.renderHistoryTable = function(data) {
 };
 
 
+/** Shared formatter for Despatched / Final Received item cells (List & Card details). */
+window.reqDeliveryCellsHtml_ = function(item) {
+  const desp = Number(item && item.despatchedQty) || 0;
+  const recv = Number(item && item.finalReceivedQty) || 0;
+  const despHtml = desp > 0
+    ? '<span class="fw-semibold text-warning-emphasis">' + desp + '</span>'
+    : '<span class="text-muted">&mdash;</span>';
+  let recvHtml = '<span class="text-muted">&mdash;</span>';
+  if (recv > 0) {
+    const cls = (desp > 0 && recv !== desp)
+      ? (recv < desp ? 'text-danger fw-bold' : 'text-primary fw-bold')
+      : 'text-success fw-semibold';
+    recvHtml = '<span class="' + cls + '">' + recv + '</span>';
+  }
+  return { desp: desp, recv: recv, despHtml: despHtml, recvHtml: recvHtml };
+};
+
 window.renderReqList_ = function(data) {
   const tableBody = document.getElementById('historyTableBody');
   if (!tableBody) return;
@@ -491,7 +508,7 @@ window.renderReqList_ = function(data) {
   tableBody.style.opacity = "1";
 
   if (!data || data.length === 0) {
-    tableBody.innerHTML = '<tr><td colspan="10" class="text-center py-4">No history found.</td></tr>';
+    tableBody.innerHTML = '<tr><td colspan="12" class="text-center py-4">No history found.</td></tr>';
     return;
   }
 
@@ -518,13 +535,13 @@ window.renderReqList_ = function(data) {
 
     // --- HEADER ROW (The Requirement) ---
     const headerRow = document.createElement('tr');
-    const isPending = window.pendingEditOrderId === orderId;
+    const isPending = isReqEditPending(orderId);
     headerRow.className = `table-light fw-bold ${isPending ? 'text-muted' : ''} ${isSelected ? 'table-primary' : ''}`;
     headerRow.style.opacity = isPending ? '0.5' : '1';
     headerRow.style.cursor = isPending ? 'not-allowed' : 'pointer';
     headerRow.style.borderTop = "2px solid #0d6efd";
     headerRow.onclick = (e) => {
-      if (window.pendingEditOrderId === orderId) {
+      if (isReqEditPending(orderId)) {
         if (window.Swal) {
           Swal.fire({
             icon: 'warning',
@@ -593,6 +610,8 @@ window.renderReqList_ = function(data) {
       <td></td>
       <td class="text-center small text-muted" data-label="Geo / Category">${main.category || ''}</td>
       <td class="text-center" data-label="Qty">---</td>
+      <td class="text-center" data-label="Despatched">---</td>
+      <td class="text-center" data-label="Final Received">---</td>
       <td class="req-status-cell text-start" data-label="Status">
         <small class="text-muted">${statusSummary || 'No items'}</small>${quotesSummary}
       </td>
@@ -689,6 +708,7 @@ window.renderReqList_ = function(data) {
                onclick="window.showReqCellFull(event, ${rowIdx}, 'status')">${escHtmlFn(statusInfo.refs[0])}${statusInfo.refs.length > 1 ? ` +${statusInfo.refs.length - 1}` : ''}</a></div>`
         : '';
 
+      const delivery = window.reqDeliveryCellsHtml_(item);
       const itemRow = document.createElement('tr');
       itemRow.className = `small text-muted border-0 ${isSelected ? 'table-primary' : ''}`;
 
@@ -710,6 +730,8 @@ window.renderReqList_ = function(data) {
             ? `<small class="text-danger d-block" style="font-size:10px;" title="Original requested: ${item.originalQty}">Req: ${item.originalQty} (-${item.originalQty - item.cant})</small>`
             : ''}
         </td>
+        <td class="text-center" data-label="Despatched">${delivery.despHtml}</td>
+        <td class="text-center" data-label="Final Received">${delivery.recvHtml}</td>
         <td class="req-status-cell text-start" data-label="Status">
           <span class="badge ${statusInfo.badgeClass} req-status-badge" title="${statusTip}">${escHtmlFn(statusInfo.label)}</span>
           ${statusRefsCell}
@@ -851,6 +873,12 @@ window.reqCardDetails = function(ev, orderId) {
             <div class="fw-semibold small"><span class="badge bg-white text-dark border">${escHtml(main.category || 'General')}</span></div>
           </div>
         </div>
+        ${main.emails ? `
+          <div class="mt-2 pt-2 border-top">
+            <small class="text-muted d-block text-uppercase" style="font-size:0.7rem; font-weight:600;">${escHtml(t('lbl_emails') || 'Emails')}</small>
+            <div class="small text-break">${escHtml(main.emails)}</div>
+          </div>
+        ` : ''}
         ${main.pdfUrl ? `
           <div class="mt-2 pt-2 border-top d-flex align-items-center gap-2">
             <a href="${escAttr(main.pdfUrl)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-danger py-0 px-2">
@@ -901,6 +929,7 @@ window.reqCardDetails = function(ev, orderId) {
       ? `<div class="req-status-refs mt-1"><a class="req-more" onclick="window.showReqCellFull(event, ${rowIdx}, 'status')">${escHtml(st.refs.join(', '))}</a></div>`
       : '';
 
+    const delivery = window.reqDeliveryCellsHtml_(item);
     return `
       <tr>
         <td class="fw-bold text-dark text-nowrap">${escHtml(item.geo || '---')}</td>
@@ -915,6 +944,8 @@ window.reqCardDetails = function(ev, orderId) {
             ? `<small class="text-danger d-block fw-normal" style="font-size:10px;" title="Original requested: ${item.originalQty}">Req: ${item.originalQty} (-${item.originalQty - item.cant})</small>`
             : ''}
         </td>
+        <td class="text-center">${delivery.despHtml}</td>
+        <td class="text-center">${delivery.recvHtml}</td>
         <td class="text-start" style="max-width: 180px;">${notesHtml}</td>
         <td class="text-start" style="max-width: 180px;">${suppHtml}</td>
         <td class="text-center">${imagesCell}</td>
@@ -935,6 +966,8 @@ window.reqCardDetails = function(ev, orderId) {
             <th style="width: 120px;">${escHtml(t('m_pn') || 'P/N')}</th>
             <th style="min-width: 200px;">${escHtml(t('desc') || 'Description')}</th>
             <th style="width: 60px;" class="text-center">${escHtml(t('qty') || 'Qty')}</th>
+            <th style="width: 85px;" class="text-center">${escHtml(t('tbl_despatched') || 'Despatched')}</th>
+            <th style="width: 95px;" class="text-center">${escHtml(t('tbl_final_received') || 'Final Received')}</th>
             <th style="width: 160px;">${escHtml(t('item_notes') || 'Item Notes')}</th>
             <th style="width: 160px;">${escHtml(t('supplier_notes') || 'Supplier Notes')}</th>
             <th style="width: 100px;" class="text-center">${escHtml(t('item_images') || 'Images')}</th>
@@ -977,13 +1010,25 @@ window.buildReqCard_ = function(group, ctx) {
   const escAttr = ctx.escAttr, escHtml = ctx.escHtml, t = ctx.t;
   const n = group.items.length;
   let totalQty = 0;
+  let totalDespatched = 0;
+  let totalFinalReceived = 0;
   let notesCount = 0, suppCount = 0, imgCount = 0;
   group.items.forEach(function(item) {
     totalQty += Number(item.cant) || 0;
+    totalDespatched += Number(item.despatchedQty) || 0;
+    totalFinalReceived += Number(item.finalReceivedQty) || 0;
     if (String(item.itemNotes || '').trim()) notesCount++;
     if (String(item.supplierNotes || '').trim()) suppCount++;
     if (window.reqImageUrlsOf_ && window.reqImageUrlsOf_(item.images).length) imgCount++;
   });
+  const deliverySummary = (totalDespatched > 0 || totalFinalReceived > 0)
+    ? '<div class="small mt-1">'
+      + '<span class="text-warning-emphasis fw-semibold">' + escHtml(t('tbl_despatched') || 'Despatched') + ': ' + totalDespatched + '</span>'
+      + ' &middot; '
+      + '<span class="' + (totalDespatched > 0 && totalFinalReceived > 0 && totalFinalReceived !== totalDespatched ? (totalFinalReceived < totalDespatched ? 'text-danger fw-bold' : 'text-primary fw-bold') : 'text-success fw-semibold') + '">'
+      + escHtml(t('tbl_final_received') || 'Final Received') + ': ' + totalFinalReceived + '</span>'
+      + '</div>'
+    : '';
   const itemWord = t('item');
   const dots = (notesCount ? ' <i class="bi bi-sticky-fill text-warning" title="' + escAttr(notesCount + ' / ' + n) + '"></i>' : '')
     + (suppCount ? ' <i class="bi bi-send" style="color:#1971c2;" title="' + escAttr(suppCount + ' / ' + n) + '"></i>' : '')
@@ -1006,58 +1051,259 @@ window.buildReqCard_ = function(group, ctx) {
     + '<hr class="my-2">'
     + '<div class="small"><strong>' + n + ' ' + escHtml(itemWord) + (n === 1 ? '' : 's') + '</strong>'
     + '<span class="text-muted"> &middot; ' + escHtml(t('qty')) + ': ' + totalQty + '</span>' + dots + '</div>'
+    + deliverySummary
     + '<div class="req-card-hint mt-2" style="color:#0d6efd;font-size:.78rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase;">'
     + escHtml(t('req_view_details_hint')) + '</div>'
     + '</div></div>';
   return col;
 };
 
-/** Export a single requirement (one order's items) to an .xlsx file (client-side, SheetJS). */
-window.exportReqCardToXlsx = function(orderId) {
-  if (typeof window.XLSX === 'undefined') {
-    alert("Excel library (XLSX) is not available.");
-    return;
+function reqExportOrderId_(row) {
+  return String(row && (row.order || row.orderId || row.id) || '');
+}
+
+function cloneReqExcelValue_(value) {
+  if (value == null || typeof value !== 'object') return value;
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(cloneReqExcelValue_);
+  return JSON.parse(JSON.stringify(value));
+}
+
+function copyReqExcelRow_(sourceRow, targetRow, columnCount, includeValues) {
+  targetRow.height = sourceRow.height;
+  targetRow.hidden = sourceRow.hidden;
+  targetRow.outlineLevel = sourceRow.outlineLevel;
+  targetRow.collapsed = sourceRow.collapsed;
+  for (var columnNumber = 1; columnNumber <= columnCount; columnNumber++) {
+    var sourceCell = sourceRow.getCell(columnNumber);
+    var targetCell = targetRow.getCell(columnNumber);
+    if (includeValues && sourceCell.value !== null && sourceCell.value !== undefined) {
+      targetCell.value = cloneReqExcelValue_(sourceCell.value);
+    }
+    if (sourceCell.style) {
+      targetCell.style = cloneReqExcelValue_(sourceCell.style);
+    }
   }
+}
+
+function buildReqExcelSheet_(workbook, source, name, itemCount) {
+  var firstItemRow = 17;
+  var sourceFooterRow = 65;
+  var footerRow = firstItemRow + itemCount;
+  var columnCount = Math.max(source.columnCount || 0, 10);
+
+  var target = workbook.addWorksheet(name);
+  var properties = cloneReqExcelValue_(source.properties || {});
+  // ExcelJS 4.4.0 writes <pageSetUpPr> before <outlinePr> inside <sheetPr>,
+  // which violates OOXML schema order when fitToPage and outlineProperties
+  // are both set and causes Excel to reject the workbook as corrupted.
+  if (properties && typeof properties === 'object') {
+    delete properties.outlineProperties;
+  }
+  target.properties = properties;
+
+  var pageSetup = cloneReqExcelValue_(source.pageSetup || {});
+  if (pageSetup.horizontalDpi === 4294967295) delete pageSetup.horizontalDpi;
+  if (pageSetup.verticalDpi === 4294967295) delete pageSetup.verticalDpi;
+  target.pageSetup = pageSetup;
+
+  target.pageMargins = cloneReqExcelValue_(source.pageMargins || {});
+  target.views = cloneReqExcelValue_(source.views || []);
+  target.headerFooter = cloneReqExcelValue_(source.headerFooter || {});
+  target.state = source.state;
+
+  source.columns.forEach(function(sourceColumn, index) {
+    var targetColumn = target.getColumn(index + 1);
+    targetColumn.width = sourceColumn.width;
+    targetColumn.hidden = sourceColumn.hidden;
+    targetColumn.outlineLevel = sourceColumn.outlineLevel;
+    if (sourceColumn.style) targetColumn.style = cloneReqExcelValue_(sourceColumn.style);
+  });
+
+  // Copy header rows cleanly without spliceRows() leaving stale template rows below the footer.
+  for (var rowNumber = 1; rowNumber < firstItemRow; rowNumber++) {
+    copyReqExcelRow_(source.getRow(rowNumber), target.getRow(rowNumber), columnCount, true);
+  }
+  for (var i = 0; i < itemCount; i++) {
+    var styleRowNumber = firstItemRow + (i % 2);
+    copyReqExcelRow_(source.getRow(styleRowNumber), target.getRow(firstItemRow + i), columnCount, false);
+  }
+  var totalSourceRows = Math.max(source.rowCount || 0, sourceFooterRow);
+  for (var trailingRow = sourceFooterRow; trailingRow <= totalSourceRows; trailingRow++) {
+    copyReqExcelRow_(
+      source.getRow(trailingRow),
+      target.getRow(footerRow + (trailingRow - sourceFooterRow)),
+      columnCount,
+      true
+    );
+  }
+
+  var model = source.model || {};
+  var merges = Array.isArray(model.merges)
+    ? model.merges
+    : Object.keys(source._merges || {});
+  merges.forEach(function(range) {
+    var rows = String(range).match(/\d+/g) || [];
+    var isFooterMerge = rows.length && rows.every(function(row) {
+      return Number(row) === sourceFooterRow;
+    });
+    target.mergeCells(isFooterMerge ? String(range).replace(/\d+/g, String(footerRow)) : range);
+  });
+
+  var lastItemRow = firstItemRow + itemCount - 1;
+  target.autoFilter = { from: 'B16', to: 'G' + lastItemRow };
+  target.pageSetup.printArea = 'A1:J' + footerRow;
+  return { sheet: target, footerRow: footerRow };
+}
+
+function setReqExportCell_(sheet, row, col, value) {
+  var cell = sheet.getCell(row, col);
+  cell.value = value == null ? '' : value;
+  return cell;
+}
+
+function reqExportDate_(row) {
+  var date = row && row.fechaIso ? new Date(row.fechaIso) : null;
+  if (!date || isNaN(date.getTime())) return (row && row.fecha) || '';
+  var datePart = date.toLocaleDateString('es-CL', {
+    day: '2-digit', month: '2-digit', year: 'numeric'
+  }).replace(/-/g, '/');
+  var timePart = date.toLocaleTimeString('es-CL', {
+    hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true
+  });
+  return datePart + ', ' + timePart;
+}
+
+function populateReqExportSheet_(sheet, orderId, rows) {
+  var main = rows[0];
+  var notes = main.notes || 'N/A';
+  if (window.notesToPlainText) notes = window.notesToPlainText(notes, 10000) || 'N/A';
+  setReqExportCell_(sheet, 3, 5, 'NO. DE REQ.  ' + orderId);
+  setReqExportCell_(sheet, 6, 4, reqExportDate_(main));
+  setReqExportCell_(sheet, 6, 6, main.user || main.solicitante || 'System');
+  setReqExportCell_(sheet, 7, 4, main.faena || '');
+  setReqExportCell_(sheet, 7, 6, main.category || 'General');
+  setReqExportCell_(sheet, 8, 4, main.subArea || '-');
+  setReqExportCell_(sheet, 8, 6, main.subAreaNo || '-');
+  setReqExportCell_(sheet, 11, 5, notes);
+
+  var footerRow = 17 + rows.length;
+  var inventory = window.inventory || window.fullInventory || [];
+  rows.forEach(function(item, index) {
+    var row = 17 + index;
+    var product = inventory.find(function(p) {
+      return String(p.geo) === String(item.geo);
+    });
+    var descriptionEs = (product && product.es) || item.desc || '';
+    var descriptionEn = (product && product.en) || '';
+    var description = [descriptionEs, descriptionEn]
+      .filter(function(text, i, all) { return text && (i === 0 || text !== all[0]); })
+      .join('\n');
+    var quantity = Number(item.cant) || 0;
+    var sent = (Number(item.despatchedQty) || 0) || (Number(item.sentQty) || 0);
+    var pending = quantity - sent;
+    var status = pending > 0 ? 'Pendiente' : (pending === 0 ? 'Cumplido' : 'Sobreentrega');
+
+    setReqExportCell_(sheet, row, 2, index + 1);
+    setReqExportCell_(sheet, row, 3, item.pn || (product && product.pn) || '');
+    setReqExportCell_(sheet, row, 4, item.geo || (product && product.geo) || '');
+    setReqExportCell_(sheet, row, 5, description);
+    setReqExportCell_(sheet, row, 6, quantity);
+    setReqExportCell_(sheet, row, 7, item.itemNotes || '');
+    setReqExportCell_(sheet, row, 8, sent);
+    setReqExportCell_(sheet, row, 9, pending);
+    var statusCell = setReqExportCell_(sheet, row, 10, status);
+    if (status === 'Pendiente') {
+      statusCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+    } else if (status === 'Cumplido') {
+      statusCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF92D050' } };
+    }
+  });
+
+  setReqExportCell_(sheet, footerRow, 2, 'TOTAL LÍNEAS DE REQUERIMIENTO: ' + rows.length + ' ÍTEMS');
+}
+
+function safeReqSheetName_(name, usedNames) {
+  var base = String(name || 'Requirement')
+    .replace(/[\[\]*\/\\?:']/g, '_')
+    .slice(0, 31) || 'Requirement';
+  var candidate = base;
+  var suffix = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    var tail = '_' + suffix++;
+    var prefix = base.slice(0, 31 - tail.length) || 'Requirement';
+    candidate = (prefix + tail).slice(0, 31);
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function arrayBufferToBase64_(buffer) {
+  var bytes = new Uint8Array(buffer);
+  var binary = '';
+  for (var offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function writeReqTemplateWorkbook_(groups, fileName) {
+  if (!window.ExcelJS) throw new Error('ExcelJS library is not available.');
+  var responses = await Promise.all([
+    fetch('/templates/req-export-template-clean.xlsx'),
+    fetch('/templates/req-export-logo.png')
+  ]);
+  if (!responses[0].ok) throw new Error('Unable to load the Req Excel template.');
+  if (!responses[1].ok) throw new Error('Unable to load the Req template logo.');
+
+  var workbook = new window.ExcelJS.Workbook();
+  await workbook.xlsx.load(await responses[0].arrayBuffer());
+  var templateSheet = workbook.worksheets[0];
+  if (!templateSheet) throw new Error('Req Excel template has no worksheet.');
+  var logoBase64 = arrayBufferToBase64_(await responses[1].arrayBuffer());
+  var logoImageId = workbook.addImage({
+    base64: logoBase64,
+    extension: 'png'
+  });
+
+  var usedNames = new Set();
+  groups.forEach(function(group) {
+    if (!group.rows || !group.rows.length) return;
+    var sheetName = safeReqSheetName_(group.orderId, usedNames);
+    var built = buildReqExcelSheet_(workbook, templateSheet, sheetName, group.rows.length);
+    populateReqExportSheet_(built.sheet, group.orderId, group.rows);
+    built.sheet.addImage(logoImageId, {
+      tl: { col: 1, row: 0.15 },
+      ext: { width: 152, height: 64 }
+    });
+  });
+  if (workbook.worksheets.length < 2) throw new Error('No requirement rows to export.');
+  workbook.removeWorksheet(templateSheet.id);
+  var output = await workbook.xlsx.writeBuffer();
+  downloadBlob(new Blob([output], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  }), fileName);
+}
+
+/** Export a card's requirement using the shared one-sheet Req template. */
+window.exportReqCardToXlsx = async function(orderId) {
   orderId = String(orderId);
   var rows = (typeof fullHistory !== 'undefined' && Array.isArray(fullHistory))
-    ? fullHistory.filter(function(r) { return String(r.order || r.orderId || r.id) === orderId; })
+    ? fullHistory.filter(function(row) { return reqExportOrderId_(row) === orderId; })
     : [];
-  if (!rows.length) { alert("No data found for requirement #" + orderId); return; }
+  if (!rows.length) {
+    alert('No data found for requirement #' + orderId);
+    return;
+  }
 
-  var main = rows[0];
-  var wb = window.XLSX.utils.book_new();
-
-  // Requirement info sheet
-  var info = [
-    { Field: 'Order #', Value: main.order || main.orderId || main.id || '' },
-    { Field: 'Date', Value: main.fecha || '' },
-    { Field: 'Site', Value: main.faena || '' },
-    { Field: 'Sub Area', Value: main.subArea || '' },
-    { Field: 'Requester', Value: main.user || main.solicitante || 'System' },
-    { Field: 'Category', Value: main.category || 'General' },
-    { Field: 'Status', Value: main.estado || 'Pending' }
-  ];
-  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(info), 'Requirement');
-
-  // Items sheet
-  var inv = window.inventory || window.fullInventory || [];
-  var itemRows = rows.map(function(item) {
-    var product = inv.find(function(p) { return String(p.geo) === String(item.geo); });
-    return {
-      Geo: item.geo || '',
-      'P/N': item.pn || '',
-      Description: product ? (product.es || '') : (item.desc || ''),
-      Qty: item.cant || 0,
-      Status: item.estado || 'Pending',
-      'Item Notes': item.itemNotes || '',
-      'Supplier Notes': item.supplierNotes || ''
-    };
-  });
-  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.json_to_sheet(itemRows), 'Items');
-
-  var safeId = String(orderId).replace(/[^a-z0-9]/gi, '_');
+  var safeId = orderId.replace(/[^a-z0-9]/gi, '_');
   var fileName = 'Req_' + safeId + '_' + new Date().toISOString().slice(0, 10) + '.xlsx';
-  window.XLSX.writeFile(wb, fileName);
+  try {
+    await writeReqTemplateWorkbook_([{ orderId: orderId, rows: rows }], fileName);
+  } catch (err) {
+    console.error('[exportReqCardToXlsx] Failed:', err);
+    alert('Excel export failed: ' + String(err && err.message ? err.message : err));
+  }
 };
 
 
@@ -1266,6 +1512,8 @@ window.getFilteredData = function() {
   const status = (document.getElementById('filterStatus')?.value || "").toString().toLowerCase().trim();
   const category = (document.getElementById('filterCategory')?.value || "").toString().toLowerCase().trim();
   const subAreaF = (document.getElementById('filterSubArea')?.value || "").toString().toLowerCase().trim();
+  const dateFrom = document.getElementById('filterDateFrom')?.value || '';
+  const dateTo = document.getElementById('filterDateTo')?.value || '';
 
   return fullHistory.filter(r => {
     const rowFaena = String(r.faena || "").trim().toLowerCase();
@@ -1279,8 +1527,12 @@ window.getFilteredData = function() {
     const matchesStatus = !status || rowStatus.includes(status);
     const matchesCategory = !category || rowCategory === category; // NEW
     const matchesSubArea = !subAreaF || rowSubArea === subAreaF;
+    const rowDate = String(r.fechaIso || '').slice(0, 10);
+    const matchesDateFrom = !dateFrom || (rowDate && rowDate >= dateFrom);
+    const matchesDateTo = !dateTo || (rowDate && rowDate <= dateTo);
 
-    return matchesSearch && matchesFaena && matchesStatus && matchesCategory && matchesSubArea;
+    return matchesSearch && matchesFaena && matchesStatus && matchesCategory &&
+      matchesSubArea && matchesDateFrom && matchesDateTo;
   });
 };
 
@@ -1374,9 +1626,9 @@ window.saveRequirementChanges = function() {
   if (spinner) spinner.classList.remove('d-none');
   saveBtn.disabled = true;
 
-  // Non-blocking save: fire the slow server work in background and free the
+  // Non-blocking save: fire the server work in background and free the
   // UI immediately. The bubble (bottom-right) polls live progress via
-  // bgGetJobs while the user moves on to the next requirement.
+  // /api/v1/jobs while the user moves on to the next requirement.
   var __useBg = !!(window.BgJobs && window.bgFireAndForget);
   if (__useBg) {
     var __userEmail = "";
@@ -1390,12 +1642,18 @@ window.saveRequirementChanges = function() {
       title: "Req #" + orderId + " — approve/edit",
       userEmail: __userEmail,
       onDone: function (job) {
+        if (String(window.pendingEditOrderId) === String(orderId)) {
+          window.pendingEditOrderId = null;
+          window._pendingEditJobId = null;
+        }
         try {
           if (job.status === "DONE") {
             if (window.initViewReqModule) window.initViewReqModule();
-            if (job.pdfUrl) {
-              if (window.Swal) Swal.fire({ icon: "success", title: "Req #" + orderId + " finished", html: '<a href="' + job.pdfUrl + '" target="_blank">View PDF</a>', timer: 5000, showConfirmButton: true });
+            if (job.pdfUrl && window.Swal) {
+              Swal.fire({ icon: "success", title: "Req #" + orderId + " finished", html: '<a href="' + job.pdfUrl + '" target="_blank">View PDF</a>', timer: 5000, showConfirmButton: true });
             }
+          } else if (String(job.error || "").indexOf("confirm recipients") !== -1) {
+            window.showRecipientConfirmationModal(orderId, updatedHeader, updatedItems, { message: job.error });
           } else if (window.Swal) {
             Swal.fire({ icon: "error", title: "Req #" + orderId + " failed", text: String(job.error || job.step || "Background job failed") });
           }
@@ -1407,10 +1665,13 @@ window.saveRequirementChanges = function() {
       // Enqueue/launch failed: keep the modal open and let the user retry
       // instead of silently closing without anything running.
       if (!fired || !fired.ok || !fired.jobId) {
+        window.pendingEditOrderId = null;
+        window._pendingEditJobId = null;
         if (window.Swal) Swal.fire({ icon: "error", title: "Error", text: "Could not start the background save. Please try again." });
         return;
       }
-      // Modal closes NOW — no waiting for PDF/email. Re-enable + refresh list.
+      window._pendingEditJobId = fired.jobId;
+      // Modal closes NOW — no waiting for background work.
       try {
         var modalElement = document.getElementById('editReqModal');
         if (modalElement) {
@@ -1418,27 +1679,6 @@ window.saveRequirementChanges = function() {
           if (modalInstance) modalInstance.hide();
         }
       } catch (e) {}
-      window.pendingEditOrderId = null;
-      if (window.initViewReqModule) window.initViewReqModule();
-      // The slow call still needs its completion handler for the
-      // requiresConfirmation branch (missing recipients) — poll it once.
-      if (fired && fired.jobId) {
-        var __tries = 0;
-        var __iv = setInterval(function () {
-          __tries++;
-          try {
-            google.script.run.withSuccessHandler(function (list) {
-              var s = (list && list[0]) || {};
-              if (s.status === "ERROR" && String(s.error || "").indexOf("confirm recipients") !== -1) {
-                clearInterval(__iv);
-                window.showRecipientConfirmationModal(orderId, updatedHeader, updatedItems, { message: s.error });
-              } else if (s.status === "DONE" || s.status === "ERROR" || __tries > 40) {
-                clearInterval(__iv);
-              }
-            }).bgGetJobs([fired.jobId]);
-          } catch (e) { clearInterval(__iv); }
-        }, 3000);
-      }
     });
     return;
   }
@@ -1596,10 +1836,24 @@ window.deleteAllItems = function() {
 
 // Track the order currently being edited (background save in progress)
 window.pendingEditOrderId = null;
+window._pendingEditJobId = null;
+
+function isReqEditPending(orderId) {
+  if (!window.pendingEditOrderId || String(window.pendingEditOrderId) !== String(orderId)) return false;
+  if (window._pendingEditJobId && window.BgJobs && typeof window.BgJobs.status === 'function') {
+    var st = window.BgJobs.status(window._pendingEditJobId);
+    if (st === null || (st !== 'RUNNING' && st !== 'QUEUED')) {
+      window.pendingEditOrderId = null;
+      window._pendingEditJobId = null;
+      return false;
+    }
+  }
+  return true;
+}
 
 window.openEditModal = function(orderId) {
   // Guard: block re-edit if this order's background save is still in progress
-  if (window.pendingEditOrderId === orderId) {
+  if (isReqEditPending(orderId)) {
     if (window.Swal) {
       Swal.fire({
         icon: 'warning',
@@ -1722,7 +1976,7 @@ window.handleEditClickReq = function(event) {
   }
 
   // Guard: block re-edit if this order's background save is still in progress
-  if (window.pendingEditOrderId === orderId) {
+  if (isReqEditPending(orderId)) {
     if (window.Swal) {
       Swal.fire({
         icon: 'warning',
@@ -1806,22 +2060,88 @@ window.handleEditSearch = function(val) {
 };
 
 
-window.handleExport = function(moduleType, format, event) {
+function getReqUiOrderIds_() {
+  var orderedIds = [];
+  var seen = new Set();
+  var addGroupsFrom = function(rows) {
+    if (!Array.isArray(rows) || !rows.length) return;
+    var grouped = window.groupReqByOrder_(rows);
+    Object.values(grouped).forEach(function(group) {
+      var id = reqExportOrderId_(group.info);
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        orderedIds.push(id);
+      }
+    });
+  };
+  addGroupsFrom(typeof window.getFilteredData === 'function' ? window.getFilteredData() : []);
+  addGroupsFrom(typeof fullHistory !== 'undefined' ? fullHistory : []);
+  return orderedIds;
+}
+
+function selectedReqExportGroups_() {
+  var selectedSet = new Set(Array.from(selectedOrders || []).map(function(id) { return String(id); }));
+  if (!selectedSet.size) return [];
+  var allGrouped = window.groupReqByOrder_(Array.isArray(fullHistory) ? fullHistory : []);
+  var rowsById = new Map();
+  Object.values(allGrouped).forEach(function(group) {
+    var id = reqExportOrderId_(group.info);
+    if (selectedSet.has(id)) {
+      rowsById.set(id, group.items);
+    }
+  });
+  var groups = [];
+  getReqUiOrderIds_().forEach(function(id) {
+    var rows = rowsById.get(id);
+    if (rows && rows.length) {
+      groups.push({ orderId: id, rows: rows });
+      rowsById.delete(id);
+    }
+  });
+  return groups;
+}
+
+function flattenReqGroups_(groups) {
+  var rows = [];
+  (groups || []).forEach(function(group) {
+    var items = group && (group.rows || group.items);
+    if (Array.isArray(items) && items.length) {
+      Array.prototype.push.apply(rows, items);
+    }
+  });
+  return rows;
+}
+
+window.handleExport = async function(moduleType, format, event) {
   // 1. KILL the browser event immediately
   if (event) {
     if (typeof event.preventDefault === 'function') event.preventDefault();
     if (typeof event.stopPropagation === 'function') event.stopPropagation();
   }
 
-  // 2. Data Configuration
+  var hasSelection = selectedOrders && selectedOrders.size > 0;
+  if ((format === 'EXCEL' || format === 'PDF') && !hasSelection) {
+    alert('Select at least one request before exporting.');
+    return;
+  }
+
+  // 2. Data Configuration (preserve exact UI group + item order across CSV, XLSX, and PDF)
+  var selectedGroups = (moduleType === 'REQ' && hasSelection) ? selectedReqExportGroups_() : [];
+  var reqData = moduleType === 'REQ'
+    ? (hasSelection
+        ? flattenReqGroups_(selectedGroups)
+        : flattenReqGroups_(Object.values(window.groupReqByOrder_(
+            window.getFilteredData ? window.getFilteredData() : []
+          ))))
+    : [];
+
   var configs = {
     'REQ': {
       name: 'Requirements',
-      data: (selectedOrders && selectedOrders.size > 0) 
-            ? fullHistory.filter(function(r) { return selectedOrders.has(r.order.toString()); }) 
-            : (window.getFilteredData ? window.getFilteredData() : []),
-      headers: ["Order #", "Date", "Site", "Geo", "P/N", "Description", "Qty", "Status"],
-      keys: ["order", "fecha", "faena", "geo", "pn", "desc", "cant", "estado"]
+      data: reqData,
+      groups: selectedGroups,
+      headers: ["Order #", "Date", "Site", "Geo", "P/N", "Description", "Qty", "Despatched", "Final Received", "Status"],
+      keys: ["order", "fecha", "faena", "geo", "pn", "desc", "cant", "despatchedQty", "finalReceivedQty", "estado"]
     }
   };
 
@@ -1849,7 +2169,8 @@ window.handleExport = function(moduleType, format, event) {
     if (format === 'CSV') {
       exportAsCsv(config.data, config.headers, config.keys, fileBase + '.csv');
     } else if (format === 'EXCEL') {
-      exportAsXlsx(config.data, config.headers, config.keys, fileBase + '.xlsx');
+      if (!config.groups.length) throw new Error('No selected requirements were found.');
+      await writeReqTemplateWorkbook_(config.groups, fileBase + '.xlsx');
     } else if (format === 'PDF') {
       exportAsPdf(config.data, config.headers, config.keys, config.name, fileBase + '.pdf');
     } else {
@@ -1879,7 +2200,8 @@ function exportAsCsv(data, headers, keys, fileName) {
   }).join(','));
   data.forEach(function(row) {
     lines.push(keys.map(function(k) {
-      var v = String(row == null ? '' : row[k] || '');
+      var raw = row == null ? '' : row[k];
+      var v = String(raw === undefined || raw === null ? '' : raw);
       return '"' + v.replace(/"/g, '""') + '"';
     }).join(','));
   });
@@ -1922,7 +2244,10 @@ function exportAsPdf(data, headers, keys, title, fileName) {
   doc.text('Exported: ' + new Date().toLocaleString(), 40, 44);
 
   var body = data.map(function(row) {
-    return keys.map(function(k) { return String(row == null ? '' : row[k] || ''); });
+    return keys.map(function(k) {
+      var raw = row == null ? '' : row[k];
+      return String(raw === undefined || raw === null ? '' : raw);
+    });
   });
 
   autoTable({

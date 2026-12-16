@@ -293,8 +293,9 @@ const SCHEMA_DEFINITIONS = {
     isSplit: false,
     table: 'sites',
     fields: [
-      { field: 'site_id', label: 'Site ID / Suffix', required: true },
+      { field: 'site_id', label: 'Site ID', required: true },
       { field: 'name', label: 'Site Name', required: true },
+      { field: 'suffix', label: 'Suffix' },
       { field: 'email', label: 'Email' },
       { field: 'active', label: 'Active (1/0)', type: 'number' },
     ],
@@ -303,8 +304,8 @@ const SCHEMA_DEFINITIONS = {
       'Name': 'name',
       'Site Email': 'email',
       'Email': 'email',
-      'Suffix': 'site_id',
-      'Site Suffix': 'site_id',
+      'Suffix': 'suffix',
+      'Site Suffix': 'suffix',
       'Site ID': 'site_id',
     }
   },
@@ -371,6 +372,27 @@ const SCHEMA_DEFINITIONS = {
     defaultMapping: {
       'Supplier': 'name',
       'Email': 'email',
+    }
+  },
+
+  sub_areas: {
+    key: 'sub_areas',
+    label: 'Sub Areas (Workshop)',
+    gasSheet: 'Validation',
+    isSplit: false,
+    table: 'sub_areas',
+    fields: [
+      { field: 'name', label: 'Sub Area Name', required: true },
+      { field: 'email', label: 'Email' },
+      { field: 'suffix', label: 'Suffix' },
+      { field: 'site', label: 'Site', type: 'string' },
+      { field: 'active', label: 'Active (1/0)', type: 'number' },
+    ],
+    defaultMapping: {
+      'SubArea': 'name',
+      'Emails SubArea': 'email',
+      'Suffix': 'suffix',
+      'Site': 'site',
     }
   },
 
@@ -600,6 +622,28 @@ const SCHEMA_DEFINITIONS = {
     }
   },
 
+  labels: {
+    key: 'labels',
+    label: 'Label Templates',
+    gasSheet: 'Labels',
+    isSplit: false,
+    table: 'labels',
+    fields: [
+      { field: 'id', label: 'Template ID', required: true },
+      { field: 'name', label: 'Template Name' },
+      { field: 'template_data', label: 'Elements JSON' },
+      { field: 'canvas_width', label: 'Canvas Width', type: 'number' },
+      { field: 'canvas_height', label: 'Canvas Height', type: 'number' },
+    ],
+    defaultMapping: {
+      'TemplateID': 'id',
+      'TemplateName': 'name',
+      'ElementsJSON': 'template_data',
+      'CanvasWidth': 'canvas_width',
+      'CanvasHeight': 'canvas_height'
+    }
+  },
+
   minMax: {
     key: 'minMax',
     label: 'Min / Max Stock Settings',
@@ -757,36 +801,40 @@ function transformRows(sheetKey, headers, rows, mapping = {}) {
   if (def.isSplit) {
     const parentMap = new Map();
     const groupKeyField = def.groupKeyField;
+    const resolvedEntries = [];
+    Object.entries(activeMapping).forEach(([sheetHeader, targetPath]) => {
+      if (!targetPath) return;
+      const colIdx = resolveColIdx(sheetHeader);
+      if (colIdx === undefined) return;
+      if (targetPath.startsWith('parent.')) {
+        const fieldName = targetPath.replace('parent.', '');
+        const fieldDef = def.parentFields.find(f => f.field === fieldName);
+        resolvedEntries.push({ colIdx, isParent: true, fieldName, type: fieldDef ? fieldDef.type : 'string' });
+      } else if (targetPath.startsWith('child.')) {
+        const fieldName = targetPath.replace('child.', '');
+        const fieldDef = def.childFields.find(f => f.field === fieldName);
+        resolvedEntries.push({ colIdx, isParent: false, fieldName, type: fieldDef ? fieldDef.type : 'string' });
+      }
+    });
+    const quoteStatusIdx = sheetKey === 'quotes' ? resolveColIdx('Estado') : undefined;
 
     rows.forEach(row => {
       const parentObj = {};
       const childObj = {};
 
-      Object.entries(activeMapping).forEach(([sheetHeader, targetPath]) => {
-        if (!targetPath) return;
-        const colIdx = resolveColIdx(sheetHeader);
-        if (colIdx === undefined || colIdx >= row.length) return;
-
-        const rawVal = row[colIdx];
-        if (targetPath.startsWith('parent.')) {
-          const fieldName = targetPath.replace('parent.', '');
-          const fieldDef = def.parentFields.find(f => f.field === fieldName);
-          parentObj[fieldName] = cleanVal(rawVal, fieldDef ? fieldDef.type : 'string');
-        } else if (targetPath.startsWith('child.')) {
-          const fieldName = targetPath.replace('child.', '');
-          const fieldDef = def.childFields.find(f => f.field === fieldName);
-          childObj[fieldName] = cleanVal(rawVal, fieldDef ? fieldDef.type : 'string');
-        }
-      });
+      for (let i = 0; i < resolvedEntries.length; i++) {
+        const entry = resolvedEntries[i];
+        if (entry.colIdx >= row.length) continue;
+        const val = cleanVal(row[entry.colIdx], entry.type);
+        if (entry.isParent) parentObj[entry.fieldName] = val;
+        else childObj[entry.fieldName] = val;
+      }
 
       // Quote status is present on every sheet line. Keep the parent status
       // behavior for compatibility, but also preserve the line-level value so
       // Deleted/Not Quoted rows are not incorrectly treated as active.
-      if (sheetKey === 'quotes') {
-        const statusIdx = resolveColIdx('Estado');
-        if (statusIdx !== undefined && statusIdx < row.length) {
-          childObj.status = cleanVal(row[statusIdx], 'string');
-        }
+      if (quoteStatusIdx !== undefined && quoteStatusIdx < row.length) {
+        childObj.status = cleanVal(row[quoteStatusIdx], 'string');
       }
 
       const groupKeyValue = parentObj[groupKeyField];
@@ -820,20 +868,26 @@ function transformRows(sheetKey, headers, rows, mapping = {}) {
     };
   } else {
     const flatRecords = [];
+    const resolvedEntries = [];
+    Object.entries(activeMapping).forEach(([sheetHeader, targetField]) => {
+      if (!targetField) return;
+      const colIdx = resolveColIdx(sheetHeader);
+      if (colIdx === undefined) return;
+      const fieldDef = def.fields.find(f => f.field === targetField);
+      resolvedEntries.push({ colIdx, targetField, type: fieldDef ? fieldDef.type : 'string' });
+    });
 
     rows.forEach(row => {
       const record = {};
-      Object.entries(activeMapping).forEach(([sheetHeader, targetField]) => {
-        if (!targetField) return;
-        const colIdx = resolveColIdx(sheetHeader);
-        if (colIdx === undefined || colIdx >= row.length) return;
+      let hasContent = false;
+      for (let i = 0; i < resolvedEntries.length; i++) {
+        const entry = resolvedEntries[i];
+        if (entry.colIdx >= row.length) continue;
+        const val = cleanVal(row[entry.colIdx], entry.type);
+        record[entry.targetField] = val;
+        if (val !== null && val !== undefined && val !== '') hasContent = true;
+      }
 
-        const rawVal = row[colIdx];
-        const fieldDef = def.fields.find(f => f.field === targetField);
-        record[targetField] = cleanVal(rawVal, fieldDef ? fieldDef.type : 'string');
-      });
-
-      const hasContent = Object.values(record).some(v => v !== null && v !== undefined && v !== '');
       if (hasContent) {
         flatRecords.push(record);
       }

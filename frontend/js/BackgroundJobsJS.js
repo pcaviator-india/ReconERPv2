@@ -3,6 +3,8 @@
   var jobs = {};
   var timer = null;
   var POLL_MS = 2500;
+  var pollFailCount = 0;
+  var pollInFlight = false;
   function esc(s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
@@ -62,32 +64,92 @@
       b.onclick = function () { remove(b.getAttribute("data-bgclose")); };
     });
   }
+  function finishJobCallback(j) {
+    if ((j.status === "DONE" || j.status === "ERROR") && typeof j.onDone === "function") {
+      try { var cb = j.onDone; j.onDone = null; cb(j); } catch (e) {}
+    }
+  }
+  function scheduleDoneDismiss() {
+    Object.keys(jobs).forEach(function (id) {
+      if (jobs[id].status === "DONE" && !jobs[id].__dismissT) {
+        jobs[id].__dismissT = setTimeout(function () { remove(id); }, 6000);
+      }
+    });
+  }
+  function applyJobUpdates(list) {
+    (list || []).forEach(function (s) {
+      if (!s) return;
+      var jobId = s.jobId || s.job_id;
+      var j = jobs[jobId];
+      if (!j) return;
+      var rawStatus = s.status || j.status;
+      if (rawStatus === "UNKNOWN") {
+        j.status = "ERROR";
+        j.step = s.step || "Expired or unknown job";
+        j.error = s.error || s.error_message || j.step;
+      } else {
+        j.status = rawStatus;
+        if (s.progress !== undefined && s.progress !== null) j.progress = s.progress;
+        if (s.step) j.step = s.step;
+        var pdfUrl = s.pdfUrl !== undefined ? s.pdfUrl : s.pdf_url;
+        if (pdfUrl) j.pdfUrl = pdfUrl;
+        var errMsg = s.error !== undefined ? s.error : s.error_message;
+        if (errMsg) j.error = errMsg;
+      }
+      if (typeof j.onUpdate === "function") { try { j.onUpdate(j); } catch (e) {} }
+      finishJobCallback(j);
+    });
+    render();
+    scheduleDoneDismiss();
+  }
+  function handlePollFailure(ids) {
+    pollFailCount++;
+    if (pollFailCount < 4) return;
+    ids.forEach(function (id) {
+      var j = jobs[id];
+      if (!j || (j.status !== "RUNNING" && j.status !== "QUEUED")) return;
+      j.status = "ERROR";
+      j.step = "Lost connection while checking status";
+      j.error = j.step;
+      finishJobCallback(j);
+    });
+    render();
+    stop();
+  }
   function poll() {
+    if (pollInFlight) return;
     var ids = Object.keys(jobs).filter(function (id) { return jobs[id].status === "RUNNING" || jobs[id].status === "QUEUED"; });
     if (!ids.length) { stop(); return; }
+    pollInFlight = true;
     try {
-      google.script.run.withSuccessHandler(function (list) {
-        (list || []).forEach(function (s) {
-          var j = jobs[s.jobId];
-          if (!j) return;
-          j.status = s.status || j.status;
-          if (s.progress !== undefined) j.progress = s.progress;
-          if (s.step) j.step = s.step;
-          if (s.pdfUrl) j.pdfUrl = s.pdfUrl;
-          if (s.error) j.error = s.error;
-          if (typeof j.onUpdate === "function") { try { j.onUpdate(j); } catch (e) {} }
-          if ((s.status === "DONE" || s.status === "ERROR") && typeof j.onDone === "function") {
-            try { var cb = j.onDone; j.onDone = null; cb(j); } catch (e) {}
+      (async function () {
+        try {
+          const res = await RECON_API.getJobs(ids);
+          const list = (res && res.data) || [];
+          pollFailCount = 0;
+          applyJobUpdates(list);
+          pollInFlight = false;
+        } catch (err) {
+          console.error('[BackgroundJobsJS] getJobs failed:', err);
+          // Fallback to legacy gas-shim path
+          try {
+            google.script.run.withSuccessHandler(function (list) {
+              pollFailCount = 0;
+              applyJobUpdates(list);
+              pollInFlight = false;
+            }).withFailureHandler(function () {
+              pollInFlight = false;
+              handlePollFailure(ids);
+            }).bgGetJobs(ids);
+          } catch (e2) {
+            pollInFlight = false;
+            handlePollFailure(ids);
           }
-        });
-        render();
-        Object.keys(jobs).forEach(function (id) {
-          if (jobs[id].status === "DONE" && !jobs[id].__dismissT) {
-            jobs[id].__dismissT = setTimeout(function () { remove(id); }, 8000);
-          }
-        });
-      }).withFailureHandler(function () {}).bgGetJobs(ids);
-    } catch (e) {}
+        }
+      })();
+    } catch (e) {
+      pollInFlight = false;
+    }
   }
   function start() { if (!timer) timer = setInterval(poll, POLL_MS); }
   function stop() {
@@ -100,9 +162,25 @@
     push: function (opts) {
       opts = opts || {};
       if (!opts.jobId) return null;
+      pollFailCount = 0;
       jobs[opts.jobId] = { title: opts.title || opts.jobId, refId: opts.refId || "", kind: opts.kind || "", status: "RUNNING", progress: 4, step: opts.step || "Sheet saved - finishing in background...", pdfUrl: "", error: "", onUpdate: opts.onUpdate || null, onDone: opts.onDone || null };
       render(); start(); poll();
       return opts.jobId;
+    },
+    pollNow: function () {
+      pollInFlight = false;
+      poll();
+    },
+    fail: function (id, errMsg) {
+      var j = jobs[String(id || "")];
+      if (!j) return;
+      j.status = "ERROR";
+      j.progress = 50;
+      j.step = "Failed";
+      j.error = String(errMsg || "Background job failed");
+      finishJobCallback(j);
+      render();
+      stop();
     },
     activeCount: function () { return Object.keys(jobs).filter(function (id) { return jobs[id].status === "RUNNING" || jobs[id].status === "QUEUED"; }).length; },
     // Status of ONE tracked job ("RUNNING" / "QUEUED" / "DONE" / "ERROR") or null

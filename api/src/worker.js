@@ -3,9 +3,15 @@
 globalThis.__IS_CF_WORKER__ = true;
 process.env.CF_WORKER = 'true';
 
+import './pdfkit-worker-init.js';
 import { httpServerHandler } from 'cloudflare:node';
 import app from './index.js';
 import { Database } from './db.js';
+
+if (globalThis.__PDFKIT_TEMP_DOCUMENT__) {
+  delete globalThis.document;
+  delete globalThis.__PDFKIT_TEMP_DOCUMENT__;
+}
 
 const PORT = 8080;
 app.listen(PORT);
@@ -25,8 +31,9 @@ export default {
     }
 
     // Inject Cloudflare env vars into process.env for JWT and other middleware
-    if (env && env.JWT_SECRET) {
-      process.env.JWT_SECRET = env.JWT_SECRET;
+    const jwtSecret = env && (env.JWT_SIGNING_SECRET || env.JWT_SECRET);
+    if (jwtSecret) {
+      process.env.JWT_SECRET = jwtSecret;
     }
     if (env && env.JWT_EXPIRES_IN) {
       process.env.JWT_EXPIRES_IN = env.JWT_EXPIRES_IN;

@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
+const { notifyQuoteEvent, autoSubscribeEmails, parseEmails } = require('../utils/notifications');
 
 /**
  * GET /api/v1/quotes
@@ -181,7 +182,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
  */
 router.post('/', authenticateToken, async (req, res) => {
   try {
-    const { requisition_id, supplier_id, notes, items } = req.body;
+    const { requisition_id, supplier_id, notes, items, emails } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ status: 'error', message: 'Quote items are required' });
@@ -190,17 +191,24 @@ router.post('/', authenticateToken, async (req, res) => {
     const db = req.app.locals.db;
     const quoteId = uuidv4();
     const userId = req.user.userId;
+    const requisition = requisition_id
+      ? await db.prepare('SELECT emails FROM requisitions WHERE id = ?').bind(requisition_id).first()
+      : null;
+    const relatedEmails = parseEmails([
+      emails,
+      requisition ? requisition.emails : '',
+    ].filter(Boolean).join(',')).join(', ');
 
     const countStmt = await db.prepare('SELECT COUNT(*) as count FROM quotes');
     const countResult = await countStmt.first();
     const quoteNo = `QT-${String(countResult.count + 1).padStart(6, '0')}`;
 
     const insertQuote = await db.prepare(`
-      INSERT INTO quotes (id, quote_no, requisition_id, supplier_id, created_by, notes, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending')
+      INSERT INTO quotes (id, quote_no, requisition_id, supplier_id, created_by, notes, status, emails)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
     `);
 
-    await insertQuote.bind(quoteId, quoteNo, requisition_id || null, supplier_id || null, userId, notes || '').run();
+    await insertQuote.bind(quoteId, quoteNo, requisition_id || null, supplier_id || null, userId, notes || '', relatedEmails || null).run();
 
     const insertItem = await db.prepare(`
       INSERT INTO quote_items (quote_id, product_id, quantity, unit_price, total_price, status)
@@ -216,6 +224,23 @@ router.post('/', authenticateToken, async (req, res) => {
         item.total_price,
         item.status || 'Pending'
       ).run();
+    }
+
+    // --- Notifications: create + auto-subscribe related emails ---
+    try {
+      const quoteRecord = {
+        id: quoteId,
+        quote_no: quoteNo,
+        emails: relatedEmails,
+        created_by: userId,
+      };
+      await notifyQuoteEvent(db, req.app.locals, quoteRecord, 'created', userId);
+      const emailList = parseEmails(relatedEmails);
+      if (emailList.length > 0) {
+        await autoSubscribeEmails(db, emailList, 'quote', quoteId);
+      }
+    } catch (nErr) {
+      console.error('Quote notification error:', nErr.message);
     }
 
     res.status(201).json({
@@ -242,7 +267,7 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
     const userSite = req.user && req.user.site ? req.user.site : null;
 
     // Check the current quote status first
-    const quoteStmt = await db.prepare('SELECT id, status, site FROM quotes WHERE id = ?');
+    const quoteStmt = await db.prepare('SELECT * FROM quotes WHERE id = ?');
     const currentQuote = await quoteStmt.bind(req.params.id).first();
 
     if (!currentQuote) {
@@ -269,6 +294,25 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
 
     await stmt.bind(status, req.params.id).run();
 
+    // --- Notifications on status transition ---
+    try {
+      const newRecord = { ...currentQuote, status };
+      const newStatus = String(status || '').toLowerCase();
+      const oldStatus = String(currentQuote.status || '').toLowerCase();
+      let event = null;
+      if (newStatus === 'approved' && oldStatus !== 'approved') event = 'approved';
+      else if (newStatus === 'despatched' && oldStatus !== 'despatched') event = 'despatched';
+      else if (newStatus === 'quoted' && oldStatus !== 'quoted') event = 'sent';
+      else if (newStatus === 'received' && oldStatus !== 'received') event = 'received';
+      else if (newStatus === 'partial received' && oldStatus !== 'partial received') event = 'received';
+      else if (newStatus === 'final received' && oldStatus !== 'final received') event = 'final_received';
+      if (event) {
+        await notifyQuoteEvent(db, req.app.locals, newRecord, event, req.user.userId);
+      }
+    } catch (nErr) {
+      console.error('Quote status notification error:', nErr.message);
+    }
+
     res.json({
       status: 'success',
       message: `Quote status updated to ${status}`
@@ -292,7 +336,7 @@ router.put('/:id/receive', authenticateToken, async (req, res) => {
     const { items, receive_type } = req.body;
 
     // Load quote
-    const quoteStmt = await db.prepare('SELECT id, status, site FROM quotes WHERE id = ?');
+    const quoteStmt = await db.prepare('SELECT * FROM quotes WHERE id = ?');
     const quote = await quoteStmt.bind(req.params.id).first();
 
     if (!quote) {
@@ -309,14 +353,20 @@ router.put('/:id/receive', authenticateToken, async (req, res) => {
       }
     }
 
-    // Update individual item received quantities
+    // Update individual item received quantities (preserving despatched_qty before overwriting received_qty)
     if (Array.isArray(items) && items.length > 0) {
       const updateItem = await db.prepare(`
-        UPDATE quote_items SET received_qty = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND quote_id = ?
+        UPDATE quote_items
+        SET despatched_qty = COALESCE(NULLIF(despatched_qty, 0), NULLIF(received_qty, 0), NULLIF(approved_qty, 0), quantity),
+            received_qty = ?,
+            status = COALESCE(?, status),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND quote_id = ?
       `);
+      const nextItemStatus = receive_type === 'partial' ? 'Received' : 'Final Received';
       for (const item of items) {
         if (item.quote_item_id && item.received_qty !== undefined) {
-          await updateItem.bind(item.received_qty, item.quote_item_id, req.params.id).run();
+          await updateItem.bind(item.received_qty, nextItemStatus, item.quote_item_id, req.params.id).run();
         }
       }
     }
@@ -327,6 +377,14 @@ router.put('/:id/receive', authenticateToken, async (req, res) => {
       UPDATE quotes SET status = ?, last_modified_by = ?, last_modified_date = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?
     `);
     await updateQuote.bind(newStatus, req.user.email || req.user.userId, req.params.id).run();
+
+    // --- Notification: receive / final_received ---
+    try {
+      const event = newStatus === 'Partial Received' ? 'received' : 'final_received';
+      await notifyQuoteEvent(db, req.app.locals, quote, event, req.user.userId);
+    } catch (nErr) {
+      console.error('Quote receive notification error:', nErr.message);
+    }
 
     res.json({
       status: 'success',
@@ -349,7 +407,7 @@ router.put('/:id/short-close', authenticateToken, async (req, res) => {
     const db = req.app.locals.db;
     const { items, reason } = req.body || {};
 
-    const quoteStmt = await db.prepare('SELECT id, status, notes FROM quotes WHERE id = ?');
+    const quoteStmt = await db.prepare('SELECT * FROM quotes WHERE id = ?');
     const quote = await quoteStmt.bind(req.params.id).first();
     if (!quote) return res.status(404).json({ status: 'error', message: 'Quote not found' });
 
@@ -385,9 +443,44 @@ router.put('/:id/short-close', authenticateToken, async (req, res) => {
       WHERE id = ?
     `)).bind(note, req.user.email || req.user.userId, req.params.id).run();
 
+    // --- Notification: short-close => final_received ---
+    try {
+      await notifyQuoteEvent(db, req.app.locals, quote, 'final_received', req.user.userId);
+    } catch (nErr) {
+      console.error('Quote short-close notification error:', nErr.message);
+    }
+
     res.json({ status: 'success', message: 'Short delivery closed successfully' });
   } catch (err) {
     console.error('Short close error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * DELETE /api/v1/quotes/:id
+ */
+router.delete('/:id', authenticateToken, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const oldStmt = await db.prepare('SELECT * FROM quotes WHERE id = ?');
+    const oldQuote = await oldStmt.bind(req.params.id).first();
+
+    const stmt = await db.prepare('DELETE FROM quotes WHERE id = ?');
+    await stmt.bind(req.params.id).run();
+
+    if (oldQuote) {
+      try {
+        await notifyQuoteEvent(db, req.app.locals, oldQuote, 'deleted', req.user.userId);
+      } catch (nErr) {
+        console.error('Quote delete notification error:', nErr.message);
+      }
+    }
+
+    res.json({ status: 'success', message: 'Quote deleted successfully' });
+  } catch (err) {
+    console.error('Delete quote error:', err);
     res.status(500).json({ status: 'error', message: 'Internal server error' });
   }
 });

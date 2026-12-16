@@ -10,6 +10,7 @@ const valConfig = {
   'SubCats': { title: 'Sub Categories', cols: ['Parent', 'Name'], keys: ['parent', 'name'] },
   'Brands': { title: 'Brands', cols: ['Name'], keys: ['name'] }, 
   'Suppliers': { title: 'Suppliers', cols: ['Name', 'Email'], keys: ['name', 'email'] },
+  'SubAreas': { title: 'Sub Areas (Workshop)', cols: ['Name', 'Email', 'Suffix', 'Active'], keys: ['name', 'email', 'suffix', 'active'] },
   'Users': { 
     title: 'User Management', 
     cols: ['ID', 'PIN', 'Name', 'Email', 'Position', 'Site', 'Role', 'Active'], 
@@ -319,6 +320,16 @@ if (currentValType === 'Users' && index === -1) {
     }
     // 4. TOGGLE: Active Status for Users
     else if (currentValType === 'Users' && key === 'active') {
+      formHtml += `<div class="mb-3">
+        <label class="form-label fw-bold">${label}</label>
+        <select id="val_input_${key}" class="form-select">
+          <option value="1" ${val == "1" ? 'selected':''}>Active</option>
+          <option value="0" ${val == "0" ? 'selected':''}>Inactive</option>
+        </select>
+      </div>`;
+    }
+    // 5. TOGGLE: Active Status for Sub Areas
+    else if (currentValType === 'SubAreas' && key === 'active') {
       formHtml += `<div class="mb-3">
         <label class="form-label fw-bold">${label}</label>
         <select id="val_input_${key}" class="form-select">

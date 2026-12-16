@@ -2,6 +2,8 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
+const { nextRequisitionNumber } = require('../utils/requisition-number');
+const { notifyRequisitionEvent, autoSubscribeEmails } = require('../utils/notifications');
 
 /**
  * GET /api/v1/requisitions
@@ -135,7 +137,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
  */
 router.post('/', authenticateToken, async (req, res) => {
   try {
-    const { site_id, priority, notes, items } = req.body;
+    const { site_id, priority, notes, items, category: requestedCategory, emails } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ status: 'error', message: 'Requisition items are required' });
@@ -144,15 +146,46 @@ router.post('/', authenticateToken, async (req, res) => {
     const db = req.app.locals.db;
     const requisitionId = uuidv4();
     const userId = req.user.userId;
+    const siteRow = site_id
+      ? await db.prepare('SELECT id, name, code FROM sites WHERE id = ?').bind(site_id).first()
+      : null;
+    const firstItem = items[0] || {};
+    let category = String(
+      requestedCategory || firstItem.category || firstItem.category_name || ''
+    ).trim();
+    if (!category && firstItem.product_id) {
+      const categoryRow = await db.prepare(`
+        SELECT c.name
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.id = ?
+      `).bind(firstItem.product_id).first();
+      category = categoryRow && categoryRow.name ? String(categoryRow.name).trim() : '';
+    }
+    if (!category) category = 'General';
 
     const insertReq = await db.prepare(`
-      INSERT INTO requisitions (id, requisition_no, site_id, requested_by, priority, notes, status)
-      VALUES (?, ?, ?, ?, ?, ?, 'pending')
+      INSERT INTO requisitions (id, requisition_no, site_id, site, requested_by, priority, notes, status, category, emails)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
     `);
 
-    const requisitionNo = await nextRequisitionNumber(db);
+    const requisitionNo = await nextRequisitionNumber(
+      db,
+      siteRow ? siteRow.code : '',
+      category
+    );
 
-    await insertReq.bind(requisitionId, requisitionNo, site_id, userId, priority || 'normal', notes || '').run();
+    await insertReq.bind(
+      requisitionId,
+      requisitionNo,
+      site_id,
+      siteRow ? siteRow.name : '',
+      userId,
+      priority || 'normal',
+      notes || '',
+      category,
+      emails || null
+    ).run();
 
     const insertItem = await db.prepare(`
       INSERT INTO requisition_items (requisition_id, product_id, quantity_requested, original_quantity, notes)
@@ -164,6 +197,22 @@ router.post('/', authenticateToken, async (req, res) => {
       await insertItem.bind(requisitionId, item.product_id, q, q, item.notes || '').run();
     }
 
+    // --- Notifications: create + auto-subscribe related emails ---
+    try {
+      const reqRecord = {
+        id: requisitionId,
+        requisition_no: requisitionNo,
+        emails,
+        created_by: userId,
+      };
+      await notifyRequisitionEvent(db, req.app.locals, reqRecord, 'created', userId);
+      if (emails) {
+        await autoSubscribeEmails(db, emails, 'requisition', requisitionId);
+      }
+    } catch (nErr) {
+      console.error('Requisition notification error:', nErr.message);
+    }
+
     res.status(201).json({
       status: 'success',
       data: {
@@ -172,47 +221,6 @@ router.post('/', authenticateToken, async (req, res) => {
       },
       message: 'Requisition created successfully'
     });
-
-    async function nextRequisitionNumber(db) {
-      await (await db.prepare(`
-        CREATE TABLE IF NOT EXISTS requisition_sequences (
-          sequence_key TEXT PRIMARY KEY,
-          last_number INTEGER NOT NULL DEFAULT 0,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-      `)).run();
-
-      const existing = await (await db.prepare(
-        "SELECT last_number FROM requisition_sequences WHERE sequence_key = 'requisition_no'"
-      )).first();
-      if (!existing) {
-        const config = await (await db.prepare(
-          "SELECT value FROM config WHERE key = 'req_no_counter' LIMIT 1"
-        )).first();
-        const rows = await (await db.prepare(
-          'SELECT requisition_no FROM requisitions'
-        )).all();
-        const configured = Number.parseInt(config && config.value, 10);
-        const maxExisting = (rows.results || rows).reduce((max, row) => {
-          const match = String(row.requisition_no || '').match(/^REQ-(\d+)/i);
-          return match ? Math.max(max, Number.parseInt(match[1], 10)) : max;
-        }, 0);
-        const initial = Number.isFinite(configured) ? Math.max(configured, maxExisting) : maxExisting;
-        await (await db.prepare(`
-          INSERT OR IGNORE INTO requisition_sequences (sequence_key, last_number)
-          VALUES ('requisition_no', ?)
-        `)).bind(initial).run();
-      }
-
-      const result = await (await db.prepare(`
-        UPDATE requisition_sequences
-        SET last_number = last_number + 1, updated_at = CURRENT_TIMESTAMP
-        WHERE sequence_key = 'requisition_no'
-        RETURNING last_number
-      `)).first();
-      if (!result) throw new Error('Unable to allocate requisition number');
-      return `REQ-${String(result.last_number).padStart(6, '0')}`;
-    }
   } catch (err) {
     console.error('Create requisition error:', err);
     res.status(500).json({ status: 'error', message: 'Internal server error' });
@@ -225,18 +233,53 @@ router.post('/', authenticateToken, async (req, res) => {
  */
 router.put('/:id', authenticateToken, async (req, res) => {
   try {
-    const { status, notes } = req.body;
+    const { status, notes, emails } = req.body;
     const db = req.app.locals.db;
+
+    // Fetch old row to detect status transitions / edits
+    const oldStmt = await db.prepare('SELECT * FROM requisitions WHERE id = ?');
+    const oldReq = await oldStmt.bind(req.params.id).first();
+
+    const updateFields = [];
+    const updateParams = [];
+    if (status !== undefined) { updateFields.push('status = ?'); updateParams.push(status); }
+    if (notes !== undefined) { updateFields.push('notes = ?'); updateParams.push(notes); }
+    if (emails !== undefined) { updateFields.push('emails = ?'); updateParams.push(emails); }
+    updateFields.push('updated_at = CURRENT_TIMESTAMP');
+    updateParams.push(req.params.id);
 
     const stmt = await db.prepare(`
       UPDATE requisitions
-      SET status = COALESCE(?, status),
-          notes = COALESCE(?, notes),
-          updated_at = CURRENT_TIMESTAMP
+      SET ${updateFields.join(', ')}
       WHERE id = ?
     `);
 
-    await stmt.bind(status || null, notes || null, req.params.id).run();
+    await stmt.bind(...updateParams).run();
+
+    // --- Notifications on status transition / edit ---
+    if (oldReq) {
+      try {
+        const newRecord = {
+          ...oldReq,
+          ...(status !== undefined ? { status } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+          ...(emails !== undefined ? { emails } : {}),
+        };
+        const newStatus = status !== undefined ? String(status).toLowerCase() : String(oldReq.status || '').toLowerCase();
+        const oldStatus = String(oldReq.status || '').toLowerCase();
+        if (newStatus === 'approved' && oldStatus !== 'approved') {
+          await notifyRequisitionEvent(db, req.app.locals, newRecord, 'approved', req.user.userId);
+        } else if (
+          oldStatus !== newStatus ||
+          String(oldReq.notes || '') !== String(notes !== undefined ? notes : oldReq.notes || '') ||
+          String(oldReq.emails || '') !== String(emails !== undefined ? emails : oldReq.emails || '')
+        ) {
+          await notifyRequisitionEvent(db, req.app.locals, newRecord, 'edited', req.user.userId);
+        }
+      } catch (nErr) {
+        console.error('Requisition update notification error:', nErr.message);
+      }
+    }
 
     res.json({
       status: 'success',
@@ -254,8 +297,22 @@ router.put('/:id', authenticateToken, async (req, res) => {
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
+
+    // Capture old row (emails) before deleting, to notify related users
+    const oldStmt = await db.prepare('SELECT * FROM requisitions WHERE id = ?');
+    const oldReq = await oldStmt.bind(req.params.id).first();
+
     const stmt = await db.prepare('DELETE FROM requisitions WHERE id = ?');
     await stmt.bind(req.params.id).run();
+
+    // --- Notification: requisition deleted ---
+    if (oldReq) {
+      try {
+        await notifyRequisitionEvent(db, req.app.locals, oldReq, 'deleted', req.user.userId);
+      } catch (nErr) {
+        console.error('Requisition delete notification error:', nErr.message);
+      }
+    }
 
     res.json({ status: 'success', message: 'Requisition deleted successfully' });
   } catch (err) {

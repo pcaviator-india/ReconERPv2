@@ -10,6 +10,12 @@ const DEFAULT_ROLES = [
     is_system: 1
   },
   {
+    id: 'gm',
+    name: 'General Manager',
+    description: 'ADMIN-equivalent full control over all modules. Notified on purchase limit breaches.',
+    is_system: 1
+  },
+  {
     id: 'manager',
     name: 'Manager',
     description: 'Operations manager with full operational access and approval power',
@@ -52,7 +58,11 @@ const MODULE_DEFINITIONS = [
   { key: 'assets', category: 'Operations', name: 'Asset Management', moduleFile: 'GestionActivos.html', navId: 'nav-GestionActivos' },
   { key: 'system_integrations', category: 'System', name: 'Integrations (Azure, OpSphere, Sheets)', moduleFile: 'AzureTest.html', navId: 'nav-AzureTest' },
   { key: 'admin_val', category: 'System', name: 'Administration & Role Permissions', moduleFile: 'AdminVal.html', navId: 'nav-AdminVal' },
-  { key: 'site_transfer', category: 'Inventory', name: 'Intra Site Transfer', moduleFile: 'SiteTransfer.html', navId: 'nav-SiteTransfer' }
+  { key: 'site_transfer', category: 'Inventory', name: 'Intra Site Transfer', moduleFile: 'SiteTransfer.html', navId: 'nav-SiteTransfer' },
+  { key: 'notifications', category: 'System', name: 'In-App Notifications', moduleFile: 'Notifications.html', navId: 'nav-Notifications' },
+  { key: 'chat', category: 'System', name: 'Chat (1-to-1 & Groups)', moduleFile: 'Chat.html', navId: 'nav-Chat' },
+  { key: 'purchase_orders', category: 'Procurement', name: 'Purchase Orders', moduleFile: 'CreatePO.html', navId: 'nav-CreatePO' },
+  { key: 'purchase_limits', category: 'Procurement', name: 'Purchase Limits', moduleFile: 'Limits.html', navId: 'nav-Limits' }
 ];
 
 // Matrix templates for each system role:
@@ -75,7 +85,34 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['assets', 1, 1, 1, 'all'],
     ['system_integrations', 1, 1, 1, 'all'],
     ['admin_val', 1, 1, 1, 'all'],
-    ['site_transfer', 1, 1, 1, 'all']
+    ['site_transfer', 1, 1, 1, 'all'],
+    ['notifications', 1, 1, 1, 'all'],
+    ['chat', 1, 1, 1, 'all'],
+    ['purchase_orders', 1, 1, 1, 'all'],
+    ['purchase_limits', 1, 1, 1, 'all']
+  ],
+  gm: [
+    ['req_create', 1, 1, 1, 'all'],
+    ['req_view', 1, 1, 1, 'all'],
+    ['req_approve', 1, 1, 1, 'all'],
+    ['quote_mgmt', 1, 1, 1, 'all'],
+    ['quote_approve', 1, 1, 1, 'all'],
+    ['quote_receive', 1, 1, 1, 'all'],
+    ['products', 1, 1, 1, 'all'],
+    ['stock', 1, 1, 1, 'all'],
+    ['stock_count', 1, 1, 1, 'all'],
+    ['movements', 1, 1, 1, 'all'],
+    ['fuel', 1, 1, 1, 'all'],
+    ['vehicle_tracking', 1, 1, 1, 'all'],
+    ['fleet_map', 1, 1, 1, 'all'],
+    ['assets', 1, 1, 1, 'all'],
+    ['system_integrations', 1, 1, 1, 'all'],
+    ['admin_val', 1, 1, 1, 'all'],
+    ['site_transfer', 1, 1, 1, 'all'],
+    ['notifications', 1, 1, 1, 'all'],
+    ['chat', 1, 1, 1, 'all'],
+    ['purchase_orders', 1, 1, 1, 'all'],
+    ['purchase_limits', 1, 1, 1, 'all']
   ],
   manager: [
     ['req_create', 1, 1, 1, 'all'],
@@ -179,10 +216,20 @@ function seedPermissions(sqlite) {
       INSERT OR IGNORE INTO role_permissions (role_id, module_key, can_view, can_edit, can_approve, site_scope)
       VALUES (?, ?, ?, ?, ?, ?)
     `);
+    const upsertGmPerm = sqlite.prepare(`
+      INSERT INTO role_permissions (role_id, module_key, can_view, can_edit, can_approve, site_scope)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(role_id, module_key) DO UPDATE SET
+        can_view = excluded.can_view,
+        can_edit = excluded.can_edit,
+        can_approve = excluded.can_approve,
+        site_scope = excluded.site_scope
+    `);
 
     for (const [roleId, perms] of Object.entries(ROLE_PERMISSIONS_DEFAULTS)) {
       for (const [moduleKey, canView, canEdit, canApprove, siteScope] of perms) {
-        insertPerm.run(roleId, moduleKey, canView, canEdit, canApprove, siteScope);
+        const seedPerm = roleId === 'gm' ? upsertGmPerm : insertPerm;
+        seedPerm.run(roleId, moduleKey, canView, canEdit, canApprove, siteScope);
       }
     }
   } catch (err) {

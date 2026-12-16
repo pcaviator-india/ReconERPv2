@@ -10,12 +10,11 @@
           title="Refresh Products" data-i18n="p_refresh">
           <i class="bi bi-arrow-clockwise"></i>
         </button>
-        <div class="admin-only">
-          <button type="button" class="btn btn-success shadow-sm px-4" onclick="window.openAddProductModal()">
-            <i class="bi bi-plus-circle me-2"></i>
-            <span data-i18n="p_add_item">Add New Item</span>
-          </button>
-        </div>
+        <button type="button" class="btn btn-success shadow-sm px-4" data-product-edit-control hidden
+          onclick="window.openAddProductModal()">
+          <i class="bi bi-plus-circle me-2"></i>
+          <span data-i18n="p_add_item">Add New Item</span>
+        </button>
       </div>
     </div>
   </div>
@@ -58,7 +57,7 @@
             <th data-i18n="m_stock" class="text-center">Stock</th>
             <th data-i18n="m_cost" class="text-center">Cost</th>
             <th data-i18n="m_supplier">Supplier</th>
-            <th data-i18n="m_actions" class="text-end admin-only">Actions</th>
+            <th data-i18n="m_actions" class="text-end" data-product-edit-control hidden>Actions</th>
           </tr>
         </thead>
         <tbody id="productsTableBody"></tbody>

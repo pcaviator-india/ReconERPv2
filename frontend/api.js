@@ -16,25 +16,42 @@ const AUTH_TOKEN_KEY = (typeof window !== 'undefined' && (window.location.hostna
 
 const RECON_API = {
   _token: null,
+  _authExpiredFired: false,
 
   init() {
-    this._token = sessionStorage.getItem(AUTH_TOKEN_KEY) || (localStorage.getItem(AUTH_TOKEN_KEY) || null);
+    try {
+      this._token = sessionStorage.getItem(AUTH_TOKEN_KEY) || (localStorage.getItem(AUTH_TOKEN_KEY) || null);
+    } catch (e) {
+      // Tracking prevention or private mode may block storage access
+      this._token = null;
+    }
   },
 
   setToken(token) {
     this._token = token;
-    try { sessionStorage.setItem(AUTH_TOKEN_KEY, token); } catch(e) {}
     if (token) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-    } else {
-      try { sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch(e) {}
-      localStorage.removeItem(AUTH_TOKEN_KEY);
+      this._authExpiredFired = false;
     }
+    try {
+      if (token) sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    } catch(e) {}
+    try {
+      if (token) {
+        localStorage.setItem(AUTH_TOKEN_KEY, token);
+      } else {
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+      }
+    } catch(e) {}
   },
 
   getToken() {
     if (!this._token) {
-      this._token = sessionStorage.getItem(AUTH_TOKEN_KEY) || (localStorage.getItem(AUTH_TOKEN_KEY) || null);
+      try {
+        this._token = sessionStorage.getItem(AUTH_TOKEN_KEY) || (localStorage.getItem(AUTH_TOKEN_KEY) || null);
+      } catch (e) {
+        this._token = null;
+      }
     }
     return this._token;
   },
@@ -43,14 +60,68 @@ const RECON_API = {
     this.setToken(null);
   },
 
+  clearSessionStorage() {
+    this.clearToken();
+    try { localStorage.removeItem('recon_user_secure'); } catch (e) {}
+    try { sessionStorage.removeItem('recon_user_secure'); } catch (e) {}
+  },
+
+  decodeTokenPayload(token) {
+    const raw = token || this.getToken();
+    if (!raw || typeof raw !== 'string') return null;
+    const parts = raw.split('.');
+    if (parts.length !== 3) return null;
+    try {
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+      return JSON.parse(atob(padded));
+    } catch (e) {
+      return null;
+    }
+  },
+
+  isTokenExpired(token = null) {
+    const raw = token || this.getToken();
+    if (!raw) return true;
+    const payload = this.decodeTokenPayload(raw);
+    if (!payload) return true;
+    if (typeof payload.exp === 'number') {
+      return Date.now() >= payload.exp * 1000;
+    }
+    return false;
+  },
+
+  _isAuthError(status, data) {
+    if (status === 401) return true;
+    if (status === 403 && data) {
+      if (data.code === 'TOKEN_EXPIRED' || data.code === 'INVALID_TOKEN') return true;
+      const msg = String(data.message || '');
+      if (/invalid or expired token|token expired|access token required/i.test(msg)) return true;
+    }
+    return false;
+  },
+
+  handleAuthExpired(reason = 'Token expired') {
+    this.clearSessionStorage();
+    if (!this._authExpiredFired && typeof window !== 'undefined') {
+      this._authExpiredFired = true;
+      window.dispatchEvent(new CustomEvent('recon-auth-expired', { detail: { reason } }));
+    }
+  },
+
   async _request(endpoint, method = 'GET', body = null) {
     const url = `${API_BASE_URL}${endpoint}`;
     const headers = {
       'Content-Type': 'application/json'
     };
 
+    const isPublicAuthEndpoint = /^\/auth\/(login|reset-pin|confirm-reset-pin)/.test(endpoint);
     const token = this.getToken();
     if (token) {
+      if (!isPublicAuthEndpoint && this.isTokenExpired(token)) {
+        this.handleAuthExpired('Token expired');
+        throw new Error('Token expired');
+      }
       headers['Authorization'] = `Bearer ${token}`;
     }
 
@@ -68,9 +139,8 @@ const RECON_API = {
       const data = await response.json();
 
       if (!response.ok) {
-        if (response.status === 401) {
-          this.clearToken();
-          window.dispatchEvent(new CustomEvent('recon-auth-expired'));
+        if (!isPublicAuthEndpoint && this._isAuthError(response.status, data)) {
+          this.handleAuthExpired(data && data.message ? data.message : 'Token expired');
         }
         throw new Error(data.message || `API error: ${response.status}`);
       }
@@ -134,6 +204,23 @@ const RECON_API = {
 
   async getSuppliers() {
     return this._request('/reference/suppliers', 'GET');
+  },
+
+  async getCurrencies(includeInactive = false) {
+    const qs = includeInactive ? '?includeInactive=1' : '';
+    return this._request(`/reference/currencies${qs}`, 'GET');
+  },
+
+  async createCurrency(data) {
+    return this._request('/reference/currencies', 'POST', data);
+  },
+
+  async updateCurrency(id, data) {
+    return this._request(`/reference/currencies/${encodeURIComponent(id)}`, 'PUT', data);
+  },
+
+  async deleteCurrency(id) {
+    return this._request(`/reference/currencies/${encodeURIComponent(id)}`, 'DELETE');
   },
 
   async getValidationData() {
@@ -303,6 +390,14 @@ const RECON_API = {
     return this._request(`/requisitions${query ? '?' + query : ''}`, 'GET');
   },
 
+  async getRequirementsHistory() {
+    return this._request('/legacy/getRequirementsHistory', 'POST', { args: [] });
+  },
+
+  async getFullStockData() {
+    return this._request('/legacy/getFullStockData', 'POST', { args: [] });
+  },
+
   async getRequisition(id) {
     return this._request(`/requisitions/${id}`, 'GET');
   },
@@ -379,6 +474,63 @@ const RECON_API = {
     return this._request(`/quotes${query ? '?' + query : ''}`, 'GET');
   },
 
+  async getHistoryData() {
+    // Mirrors gas-shim.js getHistoryData: fetch all quotes and flatten items into rows
+    const res = await this._request('/quotes', 'GET', { limit: 1000 });
+    const quotes = (res && res.data) || [];
+    const rows = [];
+    quotes.forEach(function (q) {
+      var items = [];
+      try { items = JSON.parse(q.items_json || '[]'); } catch (e) { items = []; }
+      var supplier = q.supplier_name || '';
+      var faena = q.req_site || q.site || '';
+      var orderId = q.requisition_no || '';
+      var quoteId = q.quote_no || '';
+      var refCotiz = q.ref_cotiz || '';
+      var quoteLink = q.pdf_url || '';
+      var currency = q.currency || 'CLP';
+      var exchangeRate = Number(q.exchange_rate) || 1;
+      var quotedDocUrl = q.quoted_doc_url || '';
+      items.forEach(function (it) {
+        var status = it.status || q.status || 'Pending';
+        var geo = it.geo || '';
+        var pn = it.pn || '';
+        var desc = it.description_es || it.description_en || '';
+        var qty = Number(it.quantity || it.approved_qty || it.received_qty || 0);
+        var price = Number(it.unit_price || 0);
+        var total = Number(it.total_price || 0);
+        var category = it.category || '';
+        var subCategory = it.sub_category || '';
+        var supplierQuoteNo = it.supplier_quote_no || refCotiz || '';
+        rows.push({
+          orderId: orderId,
+          timestamp: q.updated_at || q.created_at || '',
+          timestampIso: q.updated_at || q.created_at || '',
+          supplier: supplier,
+          faena: faena,
+          geo: geo,
+          pn: pn,
+          desc: desc,
+          cant: qty,
+          estado: status,
+          quoteId: quoteId,
+          refCotiz: refCotiz,
+          quoteLink: quoteLink,
+          supplierQuoteNo: supplierQuoteNo,
+          quotedDocUrl: quotedDocUrl,
+          currency: currency,
+          exchangeRate: exchangeRate,
+          price: price,
+          total: total,
+          category: category,
+          subCategory: subCategory,
+          emails: q.emails || ''
+        });
+      });
+    });
+    return rows;
+  },
+
   async getQuote(id) {
     return this._request(`/quotes/${id}`, 'GET');
   },
@@ -415,11 +567,19 @@ const RECON_API = {
   // ============================================
   // Files
   // ============================================
-  async uploadFile(file) {
+  async uploadFile(file, category = 'general') {
+    const token = this.getToken();
+    if (token && this.isTokenExpired(token)) {
+      this.handleAuthExpired('Token expired');
+      throw new Error('Token expired');
+    }
+
     const formData = new FormData();
     formData.append('file', file);
+    if (category) {
+      formData.append('category', category);
+    }
 
-    const token = this.getToken();
     const headers = {};
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
@@ -433,29 +593,100 @@ const RECON_API = {
 
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
+      if (this._isAuthError(response.status, data)) {
+        this.handleAuthExpired(data && data.message ? data.message : 'Token expired');
+      }
       throw new Error(data.message || `Upload failed: ${response.status}`);
     }
 
     return response.json();
   },
 
-  async downloadFile(fileId) {
-    const token = this.getToken();
-    const headers = {};
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
+  getFileDownloadUrl(fileId) {
+    return `${API_BASE_URL}/files/${encodeURIComponent(fileId)}/download`;
+  },
+
+  resolveFileUrl(url) {
+    const value = String(url || '').trim();
+    if (!value) return '';
+
+    try {
+      const parsed = new URL(value, window.location.origin);
+      const apiOrigin = new URL(API_BASE_URL).origin;
+      if (
+        parsed.origin === window.location.origin &&
+        parsed.pathname.startsWith('/api/v1/files/')
+      ) {
+        return `${API_BASE_URL}${parsed.pathname.slice('/api/v1'.length)}${parsed.search}${parsed.hash}`;
+      }
+      if (
+        parsed.origin === apiOrigin &&
+        parsed.pathname.startsWith(new URL(API_BASE_URL).pathname + '/files/')
+      ) {
+        return parsed.href;
+      }
+    } catch (err) {
+      console.warn('Could not resolve file URL:', err);
     }
 
-    const response = await fetch(`${API_BASE_URL}/files/${fileId}/download`, {
-      method: 'GET',
-      headers
-    });
+    return value;
+  },
 
+  async downloadFileFromUrl(url) {
+    const headers = {};
+    const token = this.getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const response = await fetch(this.resolveFileUrl(url), { headers });
     if (!response.ok) {
-      throw new Error(`Download failed: ${response.status}`);
+      let message = `Download failed: ${response.status}`;
+      let data = null;
+      try {
+        data = await response.json();
+        if (data && data.message) message = data.message;
+      } catch (err) {
+        // Keep the HTTP status message when the server response is not JSON.
+      }
+      if (this._isAuthError(response.status, data)) {
+        this.handleAuthExpired(message);
+      }
+      throw new Error(message);
     }
 
     return response.blob();
+  },
+
+  openFileInNewTab(url) {
+    const resolvedUrl = this.resolveFileUrl(url);
+    const parsedUrl = new URL(resolvedUrl, window.location.origin);
+    const apiBase = new URL(API_BASE_URL);
+    const isManagedFile = parsedUrl.origin === apiBase.origin &&
+      parsedUrl.pathname.startsWith(apiBase.pathname + '/files/');
+    if (!isManagedFile) return true;
+
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) {
+      window.alert('Allow pop-ups to open this attachment.');
+      return false;
+    }
+
+    this.downloadFileFromUrl(resolvedUrl)
+      .then((blob) => {
+        const objectUrl = URL.createObjectURL(blob);
+        tab.location.href = objectUrl;
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 5 * 60 * 1000);
+      })
+      .catch((err) => {
+        console.error('Could not open quote attachment:', err);
+        tab.document.title = 'Unable to open attachment';
+        tab.document.body.textContent = `Unable to open attachment: ${err.message}`;
+      });
+
+    return false;
+  },
+
+  async downloadFile(fileId) {
+    return this.downloadFileFromUrl(this.getFileDownloadUrl(fileId));
   },
 
   // ============================================
@@ -516,8 +747,9 @@ const RECON_API = {
     return this._request('/sheets/preview-transformed', 'POST', { sheetKey, headers, sampleRows, mapping });
   },
 
-  async syncRemoteTab(sheetId, sheetKey, mapping, targetTankId) {
-    return this._request('/sheets/sync-remote-tab', 'POST', { sheetId, sheetKey, mapping, targetTankId });
+  async syncRemoteTab(sheetId, sheetKey, mapping, targetTankId, extra) {
+    const payload = Object.assign({ sheetId, sheetKey, mapping, targetTankId }, extra || {});
+    return this._request('/sheets/sync-remote-tab', 'POST', payload);
   },
 
 
@@ -526,6 +758,62 @@ const RECON_API = {
   // ============================================
   async getConfig() {
     return this._request('/system/config', 'GET');
+  },
+
+  _parseConfigFlag(v, def = false) {
+    if (v === undefined || v === null || v === '') return def;
+    const s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes') return true;
+    if (s === 'false' || s === '0' || s === 'no') return false;
+    return def;
+  },
+
+  _buildGlobalConfigArray(cfg = {}) {
+    const f = (k, def) => this._parseConfigFlag(cfg[k], def);
+    return [
+      { feature: 'reqEmailEnabled', status: f('reqEmailEnabled', false) },
+      { feature: 'reqPdfEnabled', status: f('reqPdfEnabled', false) },
+      { feature: 'quoEmailEnabled', status: f('quoEmailEnabled', false) },
+      { feature: 'quoPdfEnabled', status: f('quoPdfEnabled', false) },
+      { feature: 'quoteEmailPending', status: f('quoteEmailPending', true) },
+      { feature: 'quoteEmailQuoted', status: f('quoteEmailQuoted', true) },
+      { feature: 'quoteEmailApproved', status: f('quoteEmailApproved', true) },
+      { feature: 'quoteEmailSent', status: f('quoteEmailSent', false) },
+      { feature: 'quoteEmailReceived', status: f('quoteEmailReceived', false) },
+      { feature: 'quoteEmailDespatched', status: f('quoteEmailDespatched', false) },
+      { feature: 'quoteEmailFinalReceived', status: f('quoteEmailFinalReceived', false) }
+    ];
+  },
+
+  setGlobalConfigFlag(feature, enabled) {
+    if (!feature || typeof window === 'undefined') return;
+    const arr = Array.isArray(window.globalConfig) ? window.globalConfig : [];
+    const val = Boolean(enabled);
+    const existing = arr.find((item) => item && item.feature === feature);
+    if (existing) {
+      existing.status = val;
+    } else {
+      arr.push({ feature, status: val });
+    }
+    window.globalConfig = arr;
+  },
+
+  async syncGlobalConfig() {
+    if (this._configSyncPromise) return this._configSyncPromise;
+    this._configSyncPromise = (async () => {
+      try {
+        const res = await this.getConfig();
+        const cfg = (res && res.data) || {};
+        const arr = this._buildGlobalConfigArray(cfg);
+        if (typeof window !== 'undefined') {
+          window.globalConfig = arr;
+        }
+        return arr;
+      } finally {
+        this._configSyncPromise = null;
+      }
+    })();
+    return this._configSyncPromise;
   },
 
   async healthCheck() {
@@ -550,6 +838,304 @@ const RECON_API = {
 
   async resetPermissions() {
     return this._request('/permissions/reset', 'POST');
+  },
+  async getAdminData() {
+    // Mirrors gas-shim.js getAdminData: combines validation, config, users, people, currencies
+    const [validationRes, configRes, usersRes, peopleRes, currenciesRes] = await Promise.all([
+      this._request('/reference/validation', 'GET'),
+      this._request('/system/config', 'GET'),
+      this._request('/users', 'GET'),
+      this._request('/legacy/getPeople', 'POST', { args: [] }).catch(() => []),
+      this._request('/reference/currencies?includeInactive=1', 'GET').catch(() => null)
+    ]);
+    const d = validationRes && validationRes.data ? validationRes.data : {};
+    const cfg = configRes && configRes.data ? configRes.data : {};
+    const users = Array.isArray(usersRes) ? usersRes : (usersRes && usersRes.data ? usersRes.data : []);
+    const people = Array.isArray(peopleRes) ? peopleRes : (peopleRes && peopleRes.data ? peopleRes.data : []);
+    const rawCurrencies = (currenciesRes && Array.isArray(currenciesRes.data)) ? currenciesRes.data : (d.currencies || []);
+    const catMap = {};
+    (d.categories || []).forEach(function (c) { catMap[c.id] = c.name; });
+    const flag = (v, def) => this._parseConfigFlag(v, def);
+    return {
+      sites: (d.sites || []).map(function (s) {
+        return {
+          name: s.name || '',
+          code: s.code || '',
+          suffix: s.suffix || '',
+          email: s.email || '',
+          address: s.address || '',
+          latitude: s.latitude != null ? s.latitude : '',
+          longitude: s.longitude != null ? s.longitude : '',
+          active: s.active != null ? s.active : 1
+        };
+      }),
+      categories: (d.categories || []).map(function (c) { return { name: c.name, email: c.email || '' }; }),
+      subCats: (d.subCategories || []).map(function (s) { return { parent: catMap[s.category_id] || '', name: s.name }; }),
+      brands: (d.brands || []).map(function (b) { return { name: b.name }; }),
+      suppliers: (d.suppliers || []).map(function (s) { return { name: s.name, email: s.email || '' }; }),
+      subAreas: (d.subAreas || []).map(function (s) { return { name: s.name, email: s.email || '', site: s.site || 'Workshop', suffix: s.suffix || '', active: s.active != null ? s.active : 1 }; }),
+      currencies: rawCurrencies.map(function (c) {
+        return {
+          id: c.id,
+          name: c.name || '',
+          code: c.code || '',
+          symbol: c.symbol || '',
+          active: c.active != null ? c.active : 1
+        };
+      }),
+      users: users,
+      people: people,
+      quoPdfEnabled: flag(cfg.quoPdfEnabled, false),
+      quoEmailEnabled: flag(cfg.quoEmailEnabled, false),
+      reqPdfEnabled: flag(cfg.reqPdfEnabled, false),
+      reqEmailEnabled: flag(cfg.reqEmailEnabled, false),
+      quoteEmailPending: flag(cfg.quoteEmailPending, true),
+      quoteEmailQuoted: flag(cfg.quoteEmailQuoted, true),
+      quoteEmailApproved: flag(cfg.quoteEmailApproved, true),
+      quoteEmailSent: flag(cfg.quoteEmailSent, false),
+      quoteEmailReceived: flag(cfg.quoteEmailReceived, false),
+      quoteEmailDespatched: flag(cfg.quoteEmailDespatched, false),
+      quoteEmailFinalReceived: flag(cfg.quoteEmailFinalReceived, false)
+    };
+  },
+  // ============================================
+  // Notifications (Feature 1)
+  // ============================================
+  async getNotifications(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/notifications${query ? '?' + query : ''}`, 'GET');
+  },
+  async getNotificationUnreadCount() {
+    return this._request('/notifications/unread-count', 'GET');
+  },
+  async createNotification(data) {
+    return this._request('/notifications', 'POST', data);
+  },
+  async markNotificationRead(id) {
+    return this._request(`/notifications/${encodeURIComponent(id)}/read`, 'PUT');
+  },
+  async markAllNotificationsRead() {
+    return this._request('/notifications/read-all', 'PUT');
+  },
+  async deleteNotification(id) {
+    return this._request(`/notifications/${encodeURIComponent(id)}`, 'DELETE');
+  },
+  async getNotificationPreferences() {
+    return this._request('/notifications/preferences', 'GET');
+  },
+  async updateNotificationPreferences(prefs) {
+    return this._request('/notifications/preferences', 'PUT', prefs);
+  },
+  async getNotificationSubscriptions(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/notifications/subscriptions${query ? '?' + query : ''}`, 'GET');
+  },
+  async upsertNotificationSubscription(relatedType, relatedId, subscribed) {
+    return this._request('/notifications/subscriptions', 'POST', { related_type: relatedType, related_id: relatedId, subscribed });
+  },
+  async deleteNotificationSubscription(relatedType, relatedId) {
+    return this._request(`/notifications/subscriptions/${encodeURIComponent(relatedType)}/${encodeURIComponent(relatedId)}`, 'DELETE');
+  },
+
+  // ============================================
+  // Chat (Feature 2)
+  // ============================================
+  async getConversations() {
+    return this._request('/chat/conversations', 'GET');
+  },
+  async createConversation(data) {
+    return this._request('/chat/conversations', 'POST', data);
+  },
+  async getMessages(conversationId, params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/chat/${encodeURIComponent(conversationId)}/messages${query ? '?' + query : ''}`, 'GET');
+  },
+  async sendMessage(conversationId, data) {
+    return this._request(`/chat/${encodeURIComponent(conversationId)}/messages`, 'POST', data);
+  },
+  async getChatUsers() {
+    return this._request('/chat/users', 'GET');
+  },
+
+  // Upload a chat file attachment (multipart/form-data)
+  async uploadChatFile(formData) {
+    const url = `${API_BASE_URL}/chat/upload`;
+    const token = this.getToken();
+    const headers = {};
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      if (this._isAuthError(response.status, data)) {
+        this.handleAuthExpired(data && data.message ? data.message : 'Token expired');
+      }
+      throw new Error(data.message || `API error: ${response.status}`);
+    }
+    return data;
+  },
+
+  // Create a group chat
+  async createGroup(data) {
+    return this._request('/chat/groups', 'POST', data);
+  },
+
+  // List user's groups
+  async getGroups() {
+    return this._request('/chat/groups', 'GET');
+  },
+
+  // Mark a message as read (read receipt)
+  async markMessageRead(messageId) {
+    return this._request(`/chat/messages/${encodeURIComponent(messageId)}/read`, 'POST');
+  },
+
+  // Get read receipts for a message
+  async getMessageReceipts(messageId) {
+    return this._request(`/chat/messages/${encodeURIComponent(messageId)}/receipts`, 'GET');
+  },
+
+  // Get a user's online/last seen status
+  async getUserStatus(userId) {
+    return this._request(`/chat/users/${encodeURIComponent(userId)}/status`, 'GET');
+  },
+
+  // Update current user's online status
+  async setUserStatus(isOnline) {
+    return this._request('/chat/users/status', 'PUT', { is_online: isOnline });
+  },
+
+  // Pin or unpin a conversation
+  async pinConversation(conversationId, isPinned) {
+    return this._request(`/chat/conversations/${encodeURIComponent(conversationId)}/pin`, 'PUT', { is_pinned: isPinned });
+  },
+
+  // Broadcast typing indicator
+  async sendTyping(conversationId, isTyping) {
+    return this._request(`/chat/conversations/${encodeURIComponent(conversationId)}/typing`, 'POST', { is_typing: isTyping });
+  },
+
+  // Leave a conversation (keeps message history visible)
+  async leaveConversation(conversationId) {
+    return this._request(`/chat/conversations/${encodeURIComponent(conversationId)}/leave`, 'POST');
+  },
+
+  // ============================================
+  // Purchase Orders (Feature 3)
+  // ============================================
+  async getPurchaseOrders(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/purchase-orders${query ? '?' + query : ''}`, 'GET');
+  },
+  async getPurchaseOrder(id) {
+    return this._request(`/purchase-orders/${encodeURIComponent(id)}`, 'GET');
+  },
+  async createPurchaseOrder(data) {
+    return this._request('/purchase-orders', 'POST', data);
+  },
+  async updatePurchaseOrder(id, data) {
+    return this._request(`/purchase-orders/${encodeURIComponent(id)}`, 'PUT', data);
+  },
+  async deletePurchaseOrder(id) {
+    return this._request(`/purchase-orders/${encodeURIComponent(id)}`, 'DELETE');
+  },
+  async getPurchaseOrderPdf(id) {
+    return this._request(`/purchase-orders/${encodeURIComponent(id)}/pdf`, 'GET');
+  },
+
+  // ============================================
+  // Purchase Limits (Feature 4)
+  // ============================================
+  async getPurchaseLimits() {
+    return this._request('/limits/purchase', 'GET');
+  },
+  async createPurchaseLimit(data) {
+    return this._request('/limits/purchase', 'POST', data);
+  },
+  async updatePurchaseLimit(id, data) {
+    return this._request(`/limits/purchase/${encodeURIComponent(id)}`, 'PUT', data);
+  },
+  async deletePurchaseLimit(id) {
+    return this._request(`/limits/purchase/${encodeURIComponent(id)}`, 'DELETE');
+  },
+  async getPurchaseLimitUsage() {
+    return this._request('/limits/purchase/usage', 'GET');
+  },
+  async checkPurchaseLimit(data) {
+    return this._request("/limits/purchase/check", "POST", data);
+  },
+
+  // ============================================
+  // Legacy Invoice Import endpoints
+  // ============================================
+  async extractInvoicePDFText(data) {
+    return this._request("/legacy/extractInvoicePDFText", "POST", { args: [data] });
+  },
+  async saveImportedInvoice(data) {
+    return this._request("/legacy/saveImportedInvoice", "POST", { args: [data] });
+  },
+
+  // ============================================
+  // Legacy Graph API diagnostic endpoints
+  // ============================================
+  async testSendEmailViaGraph(data) {
+    return this._request("/legacy/testSendEmailViaGraph", "POST", { args: [data] });
+  },
+  async getUiLastReceivedEmail(email) {
+    return this._request("/legacy/getUiLastReceivedEmail", "POST", { args: [email] });
+  },
+  async testMailReadWriteCapability(mailbox) {
+    return this._request("/legacy/testMailReadWriteCapability", "POST", { args: [mailbox] });
+  },
+  async testSendThreadSeed(data) {
+    return this._request("/legacy/testSendThreadSeed", "POST", { args: [data] });
+  },
+  async testSendThreadReply(data) {
+    return this._request("/legacy/testSendThreadReply", "POST", { args: [data] });
+  },
+
+  // ============================================
+  // Legacy Scanner endpoints
+  // ============================================
+  async getScannerData(startDate, endDate) {
+    return this._request("/legacy/getScannerData", "POST", { args: [startDate, endDate] });
+  },
+  async saveStockCount(data) {
+    return this._request("/legacy/saveStockCount", "POST", { args: [data] });
+  },
+  async getItemsByCountId(countId) {
+    return this._request("/legacy/getItemsByCountId", "POST", { args: [countId] });
+  },
+
+  // ============================================
+  // Legacy Label Template endpoints
+  // ============================================
+  async saveLabelTemplate(data) {
+    return this._request("/legacy/saveLabelTemplate", "POST", { args: [data] });
+  },
+  async getLabelTemplates(templateId = null) {
+    return this._request("/legacy/getLabelTemplates", "POST", { args: [templateId] });
+  },
+  async deleteLabelTemplate(templateId) {
+    return this._request("/legacy/deleteLabelTemplate", "POST", { args: [templateId] });
+  },
+
+  // ============================================
+  // Legacy OpSphere endpoints
+  // ============================================
+  async opSphere_getHierarchy() {
+    return this._request("/legacy/opSphere_getHierarchy", "POST", { args: [] });
+  },
+  async getCesiumToken() {
+    return this._request("/legacy/getCesiumToken", "POST", { args: [] });
+  },
+  async opSphere_getRigDetails(country, site, rigId) {
+    return this._request("/legacy/opSphere_getRigDetails", "POST", { args: [country, site, rigId] });
   }
 };
 

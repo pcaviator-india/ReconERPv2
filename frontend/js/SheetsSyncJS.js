@@ -1057,12 +1057,18 @@
         tanks = (res && res.data) ? res.data : (Array.isArray(res) ? res : []);
       }
       if (!tanks || !tanks.length) {
+        var tk = (window.RECON_API && typeof window.RECON_API.getToken === 'function') ? window.RECON_API.getToken() : (localStorage.getItem('recon_token') || '');
         var resp = await fetch('/api/v1/fuel/tanks', {
-          headers: { 'Authorization': 'Bearer ' + (localStorage.getItem('recon_token') || '') }
+          headers: tk ? { 'Authorization': 'Bearer ' + tk } : {}
         });
         if (resp.ok) {
           var rjson = await resp.json();
           tanks = rjson.data || [];
+        } else {
+          var errJson = await resp.json().catch(function () { return null; });
+          if (window.RECON_API && typeof window.RECON_API._isAuthError === 'function' && window.RECON_API._isAuthError(resp.status, errJson)) {
+            window.RECON_API.handleAuthExpired((errJson && errJson.message) || 'Token expired');
+          }
         }
       }
       if (Array.isArray(tanks) && tanks.length > 0) {
@@ -1115,8 +1121,48 @@
       if (targetSelect && (key === 'controlCombustible' || key === 'compraCombustible')) {
         targetTankId = parseInt(targetSelect.value, 10) || 1;
       }
-      var res = await window.RECON_API.syncRemoteTab(sheetId, key, studioState.activeMapping, targetTankId);
-      var result = res.data || {};
+
+      var totalSheetRows = Number(data.totalRows || 0);
+      var CHUNK_SIZE = 2000;
+      var result = {
+        sheetName: def.gasSheet,
+        isSplit: Boolean(def.isSplit),
+        totalRowsProcessed: 0,
+        importedRecords: 0,
+        importedParents: 0,
+        importedChildren: 0,
+        errors: []
+      };
+
+      if (!def.isSplit && totalSheetRows > CHUNK_SIZE) {
+        var totalBatches = Math.ceil(totalSheetRows / CHUNK_SIZE);
+        for (var b = 0; b < totalBatches; b++) {
+          var offset = b * CHUNK_SIZE;
+          var startPct = Math.round((b / totalBatches) * 100);
+          if (progressStatus) progressStatus.innerHTML = '<i class="bi bi-cloud-arrow-down spin me-1"></i> Syncing batch ' + (b + 1) + ' of ' + totalBatches + ' (' + Math.min(offset + CHUNK_SIZE, totalSheetRows) + ' / ' + totalSheetRows + ' rows)...';
+          if (progressBar) { progressBar.style.width = startPct + '%'; progressBar.textContent = startPct + '%'; }
+          if (progressPct) progressPct.textContent = startPct + '%';
+
+          var chunkRes = await window.RECON_API.syncRemoteTab(sheetId, key, studioState.activeMapping, targetTankId, { offset: offset, limit: CHUNK_SIZE });
+          var chunkData = chunkRes.data || {};
+          result.totalRowsProcessed += Number(chunkData.processedRows || chunkData.totalRowsProcessed || 0);
+          result.importedRecords += Number(chunkData.importedRecords || chunkData.recordsTransformed || 0);
+          if (Array.isArray(chunkData.errors) && chunkData.errors.length) {
+            result.errors = result.errors.concat(chunkData.errors);
+          }
+
+          var donePct = Math.round(((b + 1) / totalBatches) * 100);
+          if (progressBar) { progressBar.style.width = donePct + '%'; progressBar.textContent = donePct + '%'; }
+          if (progressPct) progressPct.textContent = donePct + '%';
+        }
+      } else {
+        var res = await window.RECON_API.syncRemoteTab(sheetId, key, studioState.activeMapping, targetTankId);
+        var single = res.data || {};
+        result = Object.assign(result, single, {
+          importedRecords: Number(single.importedRecords || single.recordsTransformed || 0),
+          totalRowsProcessed: Number(single.totalRowsProcessed || single.processedRows || totalSheetRows)
+        });
+      }
 
       if (progressBar) { progressBar.style.width = '100%'; progressBar.textContent = '100%'; }
       if (progressPct) progressPct.textContent = '100%';

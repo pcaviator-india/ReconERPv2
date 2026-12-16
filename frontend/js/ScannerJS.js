@@ -3,6 +3,10 @@ var ScannerModule = (function() {
   let currentQty = "";
   let currentActiveItem = null;
   let currentLocation = "";
+  let searchTimer = null;
+  let currentSearchMatches = [];
+  let highlightedSearchIndex = -1;
+  let outsideClickBound = false;
   if (typeof window.t === 'undefined') {
     window.t = (key) => (typeof getI18nText === 'function' ? getI18nText(key) : (typeof i18n === 'function' ? i18n(key) : key));
   }
@@ -241,20 +245,32 @@ var ScannerModule = (function() {
     const list = document.getElementById('sessionItemsList');
     if (list) {
       list.innerHTML = currentSessionItems.slice().reverse().map((item, index) => {
-        // Calculate the actual index in the un-reversed array for correct deletion
+        // Calculate the actual index in the un-reversed array for correct deletion/editing
         const actualIndex = currentSessionItems.length - 1 - index;
+        const safeQty = Math.max(1, parseInt(item.qty, 10) || 1);
         return `
           <tr>
             <td>
-              <div class="fw-bold text-dark">${item.geo || item.barcode}</div>
-              <div class="text-muted small" style="font-size:0.72rem;">${item.pn ? `PN: ${item.pn}` : ''}</div>
-              <div class="small text-dark">EN: ${item.en || '---'}</div>
-              <div class="small text-dark">ES: ${item.es || '---'}</div>
-              <div class="text-muted small" style="font-size:0.7rem;">${item.barcode}</div>
+              <div class="fw-bold text-dark">${escapeHtml(item.geo || item.barcode)}</div>
+              <div class="text-muted small" style="font-size:0.72rem;">${item.pn ? `PN: ${escapeHtml(item.pn)}` : ''}</div>
+              <div class="small text-dark">EN: ${escapeHtml(item.en || '---')}</div>
+              <div class="small text-dark">ES: ${escapeHtml(item.es || '---')}</div>
+              <div class="text-muted small" style="font-size:0.7rem;">${escapeHtml(item.barcode)}</div>
             </td>
-            <td class="text-end align-middle">
-              <span class="fw-bold text-primary me-2">x${item.qty}</span>
-              <button class="btn btn-sm btn-outline-danger py-0 px-1" onclick="ScannerModule.removeItem(${actualIndex})" title="${t('scanner_remove_item', 'Remove')}">
+            <td class="text-end align-middle" style="white-space: nowrap;">
+              <div class="d-inline-flex align-items-center gap-1 me-1">
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" onclick="ScannerModule.adjustItemQty(${actualIndex}, -1)" title="-1" aria-label="Decrease quantity">-</button>
+                <input type="number" min="1" step="1" inputmode="numeric"
+                  class="form-control form-control-sm text-center fw-bold text-primary px-1 scanner-session-qty"
+                  style="width: 56px;"
+                  value="${safeQty}"
+                  aria-label="Quantity"
+                  oninput="ScannerModule.updateItemQty(${actualIndex}, this.value, false)"
+                  onchange="ScannerModule.updateItemQty(${actualIndex}, this.value, true, this)"
+                  onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}">
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" onclick="ScannerModule.adjustItemQty(${actualIndex}, 1)" title="+1" aria-label="Increase quantity">+</button>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-danger py-0 px-1" onclick="ScannerModule.removeItem(${actualIndex})" title="${escapeHtml(t('scanner_remove_item', 'Remove'))}">
                 <i class="bi bi-trash"></i>
               </button>
             </td>
@@ -376,31 +392,65 @@ function refreshDashboardTable() {
     }).getScannerData(filters.from, filters.to);
   }
 
-  function handleScan(barcode) {
-    if (!barcode) return;
-    barcode = barcode.trim().toUpperCase();
-    if (typeof fullInventory === 'undefined') return;
+  function escapeHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
-    const found = fullInventory.find(item => 
-      String(item.pn || "").toUpperCase() === barcode || 
-      String(item.geo || "").toUpperCase() === barcode
-    );
+  function getInventoryList() {
+    if (Array.isArray(window.fullInventory)) return window.fullInventory;
+    if (typeof fullInventory !== 'undefined' && Array.isArray(fullInventory)) return fullInventory;
+    return [];
+  }
 
-    const scannedItem = createScannedItem(found, barcode);
+  function findInventoryItemByBarcode(code) {
+    const upper = String(code || '').trim().toUpperCase();
+    if (!upper) return null;
+    return getInventoryList().find(item =>
+      String(item.pn || '').trim().toUpperCase() === upper ||
+      String(item.geo || '').trim().toUpperCase() === upper
+    ) || null;
+  }
+
+  function findSessionItemIndex(item) {
+    if (!item) return -1;
+    const barcode = String(item.barcode || '').trim().toUpperCase();
+    const geo = String(item.geo || '').trim().toUpperCase();
+    const pn = String(item.pn || '').trim().toUpperCase();
+    return currentSessionItems.findIndex(existing => {
+      const exBarcode = String(existing.barcode || '').trim().toUpperCase();
+      if (barcode && exBarcode === barcode) return true;
+      const exGeo = String(existing.geo || '').trim().toUpperCase();
+      const exPn = String(existing.pn || '').trim().toUpperCase();
+      if (geo && exGeo && geo === exGeo) return true;
+      if (pn && exPn && pn === exPn) return true;
+      return false;
+    });
+  }
+
+  function activateScannedItem(found, barcode) {
+    const cleanBarcode = String(barcode || '').trim().toUpperCase();
+    if (!cleanBarcode) return;
+
+    const scannedItem = createScannedItem(found, cleanBarcode);
     const itemName = scannedItem.name || t('scanner_unknown_item');
-    const existingIndex = currentSessionItems.findIndex(i => i.barcode === barcode);
-    
+    const existingIndex = findSessionItemIndex(scannedItem);
+
     currentActiveItem = scannedItem;
     currentQty = "";
-    
-    safeSetText('displayBarcode', barcode);
+
+    safeSetText('displayBarcode', cleanBarcode);
     safeSetText('displayName', itemName);
     safeSetText('displayGeo', scannedItem.geo || '---');
     safeSetText('displayPn', scannedItem.pn || '---');
     safeSetText('displayEn', scannedItem.en || '---');
     safeSetText('displayEs', scannedItem.es || '---');
     safeSetText('displayQty', '0');
-    
+
     const card = document.getElementById('activeItemCard');
     const badge = document.getElementById('duplicateBadge');
     if (card && badge) {
@@ -412,6 +462,201 @@ function refreshDashboardTable() {
         badge.classList.add('d-none');
       }
     }
+  }
+
+  function handleScan(barcode) {
+    if (!barcode) return;
+    const upper = String(barcode).trim().toUpperCase();
+    if (!upper) return;
+    const found = findInventoryItemByBarcode(upper);
+    activateScannedItem(found, upper);
+  }
+
+  function updateClearButtonVisibility() {
+    const trigger = document.getElementById('hiddenScanTrigger');
+    const clearBtn = document.getElementById('scannerClearInputBtn');
+    if (!clearBtn) return;
+    const hasVal = !!(trigger && trigger.value.trim().length > 0);
+    clearBtn.classList.toggle('d-none', !hasVal);
+  }
+
+  function hideSearchResults() {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    currentSearchMatches = [];
+    highlightedSearchIndex = -1;
+    const box = document.getElementById('scannerSearchResults');
+    if (box) {
+      box.innerHTML = '';
+      box.classList.add('d-none');
+    }
+  }
+
+  function searchInventoryMatches(rawQuery) {
+    const query = String(rawQuery || '').toLowerCase().trim();
+    if (query.length < 2) return [];
+    const terms = query.split(/\s+/).filter(Boolean);
+    if (!terms.length) return [];
+
+    return getInventoryList().filter(item => {
+      const haystack = (
+        String(item.geo || '') + ' ' +
+        String(item.pn || '') + ' ' +
+        String(item.en || '') + ' ' +
+        String(item.es || '') + ' ' +
+        String(item.name || '')
+      ).toLowerCase();
+      return terms.every(term => haystack.includes(term));
+    }).slice(0, 15);
+  }
+
+  function updateSearchHighlight() {
+    const box = document.getElementById('scannerSearchResults');
+    if (!box) return;
+    const items = box.querySelectorAll('.scanner-search-item');
+    items.forEach((el, idx) => {
+      const isActive = idx === highlightedSearchIndex;
+      el.classList.toggle('active', isActive);
+      el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    if (highlightedSearchIndex >= 0 && items[highlightedSearchIndex]) {
+      items[highlightedSearchIndex].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function selectSearchMatch(item) {
+    if (!item) return;
+    const canonicalBarcode = String(item.geo || item.pn || item.id || '').trim().toUpperCase();
+    activateScannedItem(item, canonicalBarcode);
+    const trigger = document.getElementById('hiddenScanTrigger');
+    if (trigger) trigger.value = '';
+    updateClearButtonVisibility();
+    hideSearchResults();
+  }
+
+  function renderSearchResults(rawQuery) {
+    const box = document.getElementById('scannerSearchResults');
+    if (!box) return;
+    const query = String(rawQuery || '').trim();
+    if (query.length < 2) {
+      hideSearchResults();
+      return;
+    }
+
+    const inventory = getInventoryList();
+    if (inventory.length === 0) {
+      currentSearchMatches = [];
+      highlightedSearchIndex = -1;
+      box.innerHTML = `<div class="list-group-item text-muted small text-center py-2">${escapeHtml(t('scanner_inventory_loading', 'Loading inventory...'))}</div>`;
+      box.classList.remove('d-none');
+      return;
+    }
+
+    const matches = searchInventoryMatches(query);
+    currentSearchMatches = matches;
+    highlightedSearchIndex = -1;
+
+    if (matches.length === 0) {
+      const rawUpper = query.toUpperCase();
+      const canUseRaw = !/\s/.test(rawUpper);
+      let html = `<div class="list-group-item text-muted small text-center py-2">${escapeHtml(t('scanner_no_search_results', 'No matching items found'))}</div>`;
+      if (canUseRaw) {
+        html += `<button type="button" class="list-group-item list-group-item-action small text-primary text-center py-2" data-use-raw="true">${escapeHtml(t('scanner_use_raw_barcode', 'Use raw barcode:'))} <strong>${escapeHtml(rawUpper)}</strong></button>`;
+      }
+      box.innerHTML = html;
+      const rawBtn = box.querySelector('[data-use-raw="true"]');
+      if (rawBtn) {
+        rawBtn.addEventListener('mousedown', (e) => e.preventDefault());
+        rawBtn.addEventListener('click', () => {
+          handleScan(rawUpper);
+          const trigger = document.getElementById('hiddenScanTrigger');
+          if (trigger) trigger.value = '';
+          updateClearButtonVisibility();
+          hideSearchResults();
+        });
+      }
+      box.classList.remove('d-none');
+      return;
+    }
+
+    box.innerHTML = matches.map((item, idx) => {
+      const geo = escapeHtml(item.geo || '---');
+      const pn = escapeHtml(item.pn || '');
+      const desc = escapeHtml(item.es || item.en || item.name || '');
+      const secDesc = (item.es && item.en && item.es !== item.en) ? `<div class="text-muted text-truncate" style="font-size:0.75rem;">${escapeHtml(item.en)}</div>` : '';
+      return `
+        <button type="button" class="list-group-item list-group-item-action scanner-search-item py-2 px-3" role="option" aria-selected="false" data-idx="${idx}">
+          <div class="d-flex justify-content-between align-items-center gap-2">
+            <span class="fw-bold text-primary">${geo}</span>
+            ${pn ? `<span class="badge bg-light text-dark border">${pn}</span>` : ''}
+          </div>
+          ${desc ? `<div class="small text-dark text-truncate mt-1">${desc}</div>` : ''}
+          ${secDesc}
+        </button>
+      `;
+    }).join('');
+
+    box.querySelectorAll('.scanner-search-item').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (!Number.isNaN(idx) && currentSearchMatches[idx]) {
+          selectSearchMatch(currentSearchMatches[idx]);
+        }
+      });
+    });
+    box.classList.remove('d-none');
+  }
+
+  function handleTriggerEnter(rawValue) {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+
+    const trigger = document.getElementById('hiddenScanTrigger');
+    const raw = String(rawValue || '').trim();
+    if (!raw) return;
+
+    // 1. If a search dropdown item is highlighted via arrow keys, select it
+    if (highlightedSearchIndex >= 0 && currentSearchMatches[highlightedSearchIndex]) {
+      selectSearchMatch(currentSearchMatches[highlightedSearchIndex]);
+      return;
+    }
+
+    // 2. Exact match on geo or pn (standard hardware barcode scan path)
+    const exactMatch = findInventoryItemByBarcode(raw);
+    if (exactMatch) {
+      activateScannedItem(exactMatch, raw);
+      if (trigger) trigger.value = '';
+      updateClearButtonVisibility();
+      hideSearchResults();
+      return;
+    }
+
+    // 3. No exact match: check live search matches before falling back to Unknown Item
+    const matches = searchInventoryMatches(raw);
+    if (matches.length === 1) {
+      selectSearchMatch(matches[0]);
+      return;
+    }
+    if (matches.length > 1) {
+      renderSearchResults(raw);
+      return;
+    }
+
+    // 4. Single-token unknown barcode (preserves unregistered barcode workflow)
+    if (!/\s/.test(raw)) {
+      handleScan(raw);
+      if (trigger) trigger.value = '';
+      updateClearButtonVisibility();
+      hideSearchResults();
+      return;
+    }
+
+    renderSearchResults(raw);
   }
 
   return {
@@ -452,17 +697,70 @@ function refreshDashboardTable() {
         updateLocationUI();
       }
       
-      // Bind Scanner
+      // Ensure inventory is available for live search + barcode lookup
+      if (getInventoryList().length === 0 && typeof window.initProductsModule === 'function') {
+        window.initProductsModule();
+      }
+
+      // Bind Scanner + Live Search
       const trigger = document.getElementById('hiddenScanTrigger');
       if (trigger && !trigger.dataset.bound) {
+        trigger.addEventListener('input', () => {
+          updateClearButtonVisibility();
+          if (searchTimer) clearTimeout(searchTimer);
+          const val = trigger.value;
+          if (val.trim().length < 2) {
+            hideSearchResults();
+            return;
+          }
+          searchTimer = setTimeout(() => {
+            renderSearchResults(trigger.value);
+          }, 180);
+        });
+
         trigger.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
+          const box = document.getElementById('scannerSearchResults');
+          const isOpen = box && !box.classList.contains('d-none') && currentSearchMatches.length > 0;
+
+          if (e.key === 'ArrowDown' && isOpen) {
             e.preventDefault();
-            handleScan(trigger.value);
-            trigger.value = "";
+            highlightedSearchIndex = (highlightedSearchIndex + 1) % currentSearchMatches.length;
+            updateSearchHighlight();
+          } else if (e.key === 'ArrowUp' && isOpen) {
+            e.preventDefault();
+            highlightedSearchIndex = (highlightedSearchIndex - 1 + currentSearchMatches.length) % currentSearchMatches.length;
+            updateSearchHighlight();
+          } else if (e.key === 'Escape') {
+            hideSearchResults();
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            handleTriggerEnter(trigger.value);
           }
         });
         trigger.dataset.bound = "true";
+      }
+
+      const clearBtn = document.getElementById('scannerClearInputBtn');
+      if (clearBtn && !clearBtn.dataset.bound) {
+        clearBtn.addEventListener('click', () => {
+          if (trigger) {
+            trigger.value = '';
+            trigger.focus();
+          }
+          updateClearButtonVisibility();
+          hideSearchResults();
+        });
+        clearBtn.dataset.bound = "true";
+      }
+
+      if (!outsideClickBound) {
+        document.addEventListener('click', (e) => {
+          const wrap = document.getElementById('scannerSearchWrap');
+          if (wrap && !wrap.contains(e.target)) {
+            hideSearchResults();
+          }
+        });
+        outsideClickBound = true;
       }
       populateScannerLocationOptions();
       const locationSelect = document.getElementById('scannerLocationSelect');
@@ -507,7 +805,12 @@ function refreshDashboardTable() {
       const badge = document.getElementById('duplicateBadge');
       if (badge) badge.classList.add('d-none');
       const trigger = document.getElementById('hiddenScanTrigger');
-      if (trigger) trigger.focus();
+      if (trigger) {
+        trigger.value = '';
+        trigger.focus();
+      }
+      updateClearButtonVisibility();
+      hideSearchResults();
       updateLocationUI();
     },
     loadDraft: function() {
@@ -546,7 +849,7 @@ function refreshDashboardTable() {
         return;
       }
       const qty = parseInt(currentQty);
-      const idx = currentSessionItems.findIndex(i => i.barcode === currentActiveItem.barcode);
+      const idx = findSessionItemIndex(currentActiveItem);
       if (idx > -1) {
         const existing = currentSessionItems[idx];
         currentSessionItems[idx] = {
@@ -560,6 +863,22 @@ function refreshDashboardTable() {
       
       updateSessionUI();
       this.reset();
+    },
+    updateItemQty: function(index, rawValue, commitBlur, inputEl) {
+      if (index < 0 || index >= currentSessionItems.length) return;
+      const parsed = parseInt(rawValue, 10);
+      if (!isNaN(parsed) && parsed >= 1) {
+        currentSessionItems[index].qty = parsed;
+      } else if (commitBlur && inputEl) {
+        inputEl.value = Math.max(1, parseInt(currentSessionItems[index].qty, 10) || 1);
+      }
+    },
+    adjustItemQty: function(index, delta) {
+      if (index < 0 || index >= currentSessionItems.length) return;
+      const current = Math.max(1, parseInt(currentSessionItems[index].qty, 10) || 1);
+      const next = Math.max(1, current + (parseInt(delta, 10) || 0));
+      currentSessionItems[index].qty = next;
+      updateSessionUI();
     },
     removeItem: function(index) {
       if (index > -1 && index < currentSessionItems.length) {
@@ -602,41 +921,36 @@ function refreshDashboardTable() {
             saveBtn.style.cursor = 'not-allowed';
           }
 
-          google.script.run
-            .withSuccessHandler((result) => {
-              // Re-enable button (though clearDraft/cancel resets the view)
-              if (saveBtn) {
-                saveBtn.disabled = false;
-                saveBtn.style.opacity = '1';
-                saveBtn.style.cursor = 'pointer';
-              }
-
-              if (result && result.stockUpdated) {
-                Swal.fire(t('scanner_saved'), 'Stock levels updated successfully', 'success');
-              } else {
-                Swal.fire(t('scanner_saved'), '', 'success');
-              }
-              this.clearDraft();
-              this.cancel();
-            })
-            .withFailureHandler((err) => {
-              console.error(err);
-              
-              // Re-enable button on failure so user can try again
-              if (saveBtn) {
-                saveBtn.disabled = false;
-                saveBtn.style.opacity = '1';
-                saveBtn.style.cursor = 'pointer';
-              }
-
-              Swal.fire(i18n('msg_error'), i18n('msg_sys_error'), 'warning');
-            })
-            .saveStockCount({ 
-              items: currentSessionItems, 
-              userName: userName, 
-              location: currentLocation,
-              stockMode: stockMode
-            });
+          (async function () {
+        try {
+          const res = await RECON_API.saveStockCount({
+            items: currentSessionItems,
+            userName: userName,
+            location: currentLocation,
+            stockMode: stockMode
+          });
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.style.opacity = '1';
+            saveBtn.style.cursor = 'pointer';
+          }
+          if (res && res.stockUpdated) {
+            Swal.fire(t('scanner_saved'), 'Stock levels updated successfully', 'success');
+          } else {
+            Swal.fire(t('scanner_saved'), '', 'success');
+          }
+          this.clearDraft();
+          this.cancel();
+        } catch (err) {
+          console.error(err);
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.style.opacity = '1';
+            saveBtn.style.cursor = 'pointer';
+          }
+          Swal.fire(i18n('msg_error'), i18n('msg_sys_error'), 'warning');
+        }
+      })(); 
         }
       });
     },

@@ -18,83 +18,64 @@ window.initOpSphere = function() {
         }
         
         // Fetch the token securely from Apps Script properties asynchronously
-        google.script.run
-            .withSuccessHandler(function(token) {
-                if (!token) {
-                    console.error("Cesium Access Token not found in Script Properties!");
-                    return;
+        (async function () {
+          try {
+            const token = await RECON_API.getCesiumToken();
+            if (!token) {
+              console.error("Cesium Access Token not found in Script Properties!");
+              return;
+            }
+            Cesium.Ion.defaultAccessToken = token;
+            var container = document.getElementById('cesiumContainer');
+            if (!container) return;
+            opSphere.viewer = new Cesium.Viewer('cesiumContainer', {
+              imageryProvider: Cesium.createWorldImagery({
+                style: Cesium.IonWorldImageryStyle.AERIAL
+              }),
+              terrainProvider: Cesium.createWorldTerrain(),
+              animation: false,
+              baseLayerPicker: false,
+              geocoder: false,
+              timeline: false,
+              navigationHelpButton: false,
+              sceneModePicker: false,
+              selectionIndicator: false,
+              infoBox: false,
+              navigationInstructionsInitiallyVisible: false
+            });
+            opSphere.viewer.camera.setView({
+              destination: Cesium.Cartesian3.fromDegrees(0, 20, 3000000)
+            });
+            opSphere.loadData();
+            opSphere.viewer.screenSpaceEventHandler.setInputAction(function(event) {
+              opSphere.handleRigClick(event.position);
+            }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+            var selectEl = document.getElementById('countrySelect');
+            if (selectEl) selectEl.addEventListener('change', opSphere.onCountryChange);
+            var tabButtons = document.querySelectorAll('#bottomTabs button');
+            for (var i = 0; i < tabButtons.length; i++) {
+              tabButtons[i].addEventListener('click', function() {
+                var allTabs = document.querySelectorAll('#bottomTabs button');
+                for (var j = 0; j < allTabs.length; j++) {
+                  allTabs[j].classList.remove('text-blue-400', 'bg-gray-800/30', 'border-blue-500');
+                  allTabs[j].classList.add('text-gray-400', 'border-transparent');
                 }
-                
-                // Set the fetched token
-                Cesium.Ion.defaultAccessToken = token;
-                
-                var container = document.getElementById('cesiumContainer');
-                if (!container) return;
-
-                // Initialize with High-Resolution Satellite Maps & World Terrain
-                opSphere.viewer = new Cesium.Viewer('cesiumContainer', {
-                    imageryProvider: Cesium.createWorldImagery({
-                        style: Cesium.IonWorldImageryStyle.AERIAL
-                    }),
-                    terrainProvider: Cesium.createWorldTerrain(), 
-                    animation: false,
-                    baseLayerPicker: false,
-                    geocoder: false,
-                    timeline: false,
-                    navigationHelpButton: false,
-                    sceneModePicker: false,
-                    selectionIndicator: false,
-                    infoBox: false,
-                    navigationInstructionsInitiallyVisible: false
-                });
-
-                // Set viewport framing coordinates
-                opSphere.viewer.camera.setView({
-                    destination: Cesium.Cartesian3.fromDegrees(0, 20, 3000000)
-                });
-
-                // Now load the rig data layout
-                opSphere.loadData();
-
-                // Bind interactive map click handler for selecting rig nodes
-                opSphere.viewer.screenSpaceEventHandler.setInputAction(function(event) {
-                    opSphere.handleRigClick(event.position);
-                }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
-
-                // Bind panel DOM event listeners
-                var selectEl = document.getElementById('countrySelect');
-                if (selectEl) selectEl.addEventListener('change', opSphere.onCountryChange);
-
-                // Bottom panel tab switching handler
-                var tabButtons = document.querySelectorAll('#bottomTabs button');
-                for (var i = 0; i < tabButtons.length; i++) {
-                    tabButtons[i].addEventListener('click', function() {
-                        var allTabs = document.querySelectorAll('#bottomTabs button');
-                        for (var j = 0; j < allTabs.length; j++) {
-                            allTabs[j].classList.remove('text-blue-400', 'bg-gray-800/30', 'border-blue-500');
-                            allTabs[j].classList.add('text-gray-400', 'border-transparent');
-                        }
-                        
-                        this.classList.remove('text-gray-400', 'border-transparent');
-                        this.classList.add('text-blue-400', 'bg-gray-800/30', 'border-blue-500');
-
-                        var tabContents = document.querySelectorAll('#opSphereBottomPanel .tab-content');
-                        for (var k = 0; k < tabContents.length; k++) {
-                            tabContents[k].classList.add('hidden');
-                        }
-                        
-                        var targetId = this.getAttribute('data-tab') + 'Tab';
-                        var targetEl = document.getElementById(targetId);
-                        if (targetEl) targetEl.classList.remove('hidden');
-                    });
+                this.classList.remove('text-gray-400', 'border-transparent');
+                this.classList.add('text-blue-400', 'bg-gray-800/30', 'border-blue-500');
+                var tabContents = document.querySelectorAll('#opSphereBottomPanel .tab-content');
+                for (var k = 0; k < tabContents.length; k++) {
+                  tabContents[k].classList.add('hidden');
                 }
-
-                console.log("🚀 OpSphere initialized cleanly with secure properties token!");
-            })
-            .withFailureHandler(function(error) {
-                console.error("Failed to retrieve script properties:", error);
-            })
-            .getCesiumToken(); // Run backend call
+                var targetId = this.getAttribute('data-tab') + 'Tab';
+                var targetEl = document.getElementById(targetId);
+                if (targetEl) targetEl.classList.remove('hidden');
+              });
+            }
+            console.log("🚀 OpSphere initialized cleanly with secure properties token!");
+          } catch (err) {
+            console.error("Failed to retrieve script properties:", err);
+          }
+        })();
             
     } else {
         opSphere.viewer.resize();
@@ -106,16 +87,16 @@ opSphere.initGlobe = function() {
 };
 
 opSphere.loadData = function() {
-    google.script.run
-        .withSuccessHandler(function(hierarchy) {
-            opSphere.hierarchy = hierarchy;
-            opSphere.populateCountryDropdown();
-            opSphere.loadRigs();
-        })
-        .withFailureHandler(function(error) {
-            console.error('Data acquisition failed:', error);
-        })
-        .opSphere_getHierarchy();
+    (async function () {
+      try {
+        const hierarchy = await RECON_API.opSphere_getHierarchy();
+        opSphere.hierarchy = hierarchy;
+        opSphere.populateCountryDropdown();
+        opSphere.loadRigs();
+      } catch (err) {
+        console.error('Data acquisition failed:', err);
+      }
+    })();
 };
 
 opSphere.populateCountryDropdown = function() {
@@ -232,12 +213,15 @@ opSphere.handleRigClick = function(position) {
 };
 
 opSphere.loadRigDetails = function(country, site, rigId) {
-    google.script.run
-        .withSuccessHandler(function(details) {
-            opSphere.currentRig = details;
-            opSphere.populateControlCenter(details);
-        })
-        .opSphere_getRigDetails(country, site, rigId);
+    (async function () {
+      try {
+        const details = await RECON_API.opSphere_getRigDetails(country, site, rigId);
+        opSphere.currentRig = details;
+        opSphere.populateControlCenter(details);
+      } catch (err) {
+        console.error('Data acquisition failed:', err);
+      }
+    })();
 };
 
 // ==========================================

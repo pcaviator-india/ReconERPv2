@@ -22,6 +22,49 @@ window.movementValCache = {
 };
 
 // =====================
+// Santiago (Chile) timezone helpers
+// =====================
+const SANTIAGO_TZ = "America/Santiago";
+
+/** Format a Date as YYYY-MM-DD in the Santiago timezone */
+function toSantiagoDateStr(date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: SANTIAGO_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+}
+
+/** Format a Date as HH:mm:ss in the Santiago timezone */
+function toSantiagoTimeStr(date) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: SANTIAGO_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(date);
+}
+
+/** Get "today" as YYYY-MM-DD in the Santiago timezone */
+function getSantiagoTodayStr() {
+  return toSantiagoDateStr(new Date());
+}
+
+/** Convert an ISO/UTC timestamp string to a Santiago date string (YYYY-MM-DD) */
+function toSantiagoDateFromTimestamp(ts) {
+  if (!ts) return "";
+  return toSantiagoDateStr(new Date(ts));
+}
+
+/** Convert an ISO/UTC timestamp string to a Santiago time string (HH:mm:ss) */
+function toSantiagoTimeFromTimestamp(ts) {
+  if (!ts) return "";
+  return toSantiagoTimeStr(new Date(ts));
+}
+
+// =====================
 // INIT
 // =====================
 window.initInvMovModule = function () {
@@ -105,10 +148,10 @@ function showInvTab(tabId, btn = null) {
   } else if (tabId === "daily" || tabId === "dailyTab") {
     if (dailyTab) dailyTab.style.display = "block";
     
-    // Set default date range inputs to Today if not set
+    // Set default date range inputs to Today (Santiago time) if not set
     const dateFromInput = document.getElementById("daily_filter_date_from");
     const dateToInput = document.getElementById("daily_filter_date_to");
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = getSantiagoTodayStr();
     if (dateFromInput && !dateFromInput.value) {
       dateFromInput.value = todayStr;
     }
@@ -964,6 +1007,7 @@ async function bulkIssue() {
         google.script.run
           .withSuccessHandler(result => {
              updateBackgroundQueueTask(taskId, "HSE Firmado y PDF Listo ✓", "success");
+             if (typeof loadAllMovements === "function") loadAllMovements();
           })
           .withFailureHandler(err => {
              updateBackgroundQueueTask(taskId, "Error PDF: " + err.message, "error");
@@ -1418,7 +1462,8 @@ function populateDailySiteFilter() {
   }
 
   if (user && user.site) {
-    if (String(user.role || "").toLowerCase() === "user") {
+    const role = String(user.role || "").toLowerCase();
+    if (role === "user") {
       // USER role: LOCK to their assigned site (Index.html helper).
       // applySiteLock also dispatches a change event, which re-applies filters.
       if (typeof window.applySiteLock === "function") {
@@ -1429,8 +1474,10 @@ function populateDailySiteFilter() {
         siteSelect.style.backgroundColor = "#e9ecef";
         siteSelect.title = "Site locked for your role";
       }
+    } else if (["admin", "manager", "office"].includes(role)) {
+      // Admin / Office / Manager: keep the editable filter on All Sites.
+      siteSelect.value = "";
     } else if (siteNames.includes(user.site)) {
-      // Admin / Office / Manager: auto-select their site but keep it editable
       siteSelect.value = user.site;
     }
   }
@@ -2800,18 +2847,18 @@ function renderDailyTableAndKPIs(records) {
     const isIssue = String(r.type).toUpperCase() === "ISSUE";
     const badgeClass = isIssue ? "bg-warning text-dark" : "bg-success";
 
-    // PDF link for the movement, if a generated PDF is available
-    const pdfLink = r.pdfLink || "";
-    const pdfCell = pdfLink
-      ? `<a href="${pdfLink}" target="_blank" title="Open PDF" class="btn btn-sm btn-outline-danger px-2"><i class="bi bi-file-earmark-pdf"></i></a>`
-      : `<span class="text-muted">-</span>`;
-
     // Return / Exchange action: only for ISSUE rows. Opens the Issue tab
     // with the item added to the cart as a negative ("add back") line.
     const escAttr = s => String(s || "")
       .replace(/\\/g, "\\\\")
       .replace(/'/g, "\\'")
       .replace(/"/g, "&quot;");
+
+    // PDF link for the movement, if a generated PDF is available
+    const pdfLink = r.pdfLink || "";
+    const pdfCell = pdfLink
+      ? `<button type="button" onclick="openMovementPdf('${escAttr(pdfLink)}')" title="Open PDF" class="btn btn-sm btn-outline-danger px-2"><i class="bi bi-file-earmark-pdf"></i></button>`
+      : `<span class="text-muted">-</span>`;
     const returnTitle = (typeof i18n === "function" ? i18n("lbl_return_item") : "Return / Exchange") +
       (r.movementId ? " — " + r.movementId : "");
     const returnCell = isIssue
@@ -2839,17 +2886,55 @@ function renderDailyTableAndKPIs(records) {
   }).join("");
 }
 
+async function openMovementPdf(pdfLink) {
+  if (!pdfLink) return;
+  if (/^https?:\/\//i.test(pdfLink)) {
+    window.open(pdfLink, "_blank", "noopener");
+    return;
+  }
+
+  try {
+    const base = (typeof API_BASE_URL !== "undefined" && API_BASE_URL)
+      ? API_BASE_URL.replace(/\/api\/v1\/?$/, "")
+      : "";
+    const url = pdfLink.startsWith("/") ? (base + pdfLink) : pdfLink;
+    const token = (window.RECON_API && typeof window.RECON_API.getToken === "function")
+      ? window.RECON_API.getToken()
+      : null;
+    const headers = token ? { Authorization: "Bearer " + token } : {};
+
+    const resp = await fetch(url, { headers });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => null);
+      if (window.RECON_API && typeof window.RECON_API._isAuthError === 'function' && window.RECON_API._isAuthError(resp.status, errData)) {
+        window.RECON_API.handleAuthExpired((errData && errData.message) || 'Token expired');
+      }
+      throw new Error((errData && errData.message) || ("HTTP " + resp.status));
+    }
+    const blob = await resp.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, "_blank", "noopener");
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+  } catch (err) {
+    console.error("Failed to open movement PDF:", err);
+    alert("Could not open PDF: " + (err && err.message ? err.message : "File not available"));
+  }
+}
+
 
 
 // 1. Fetch all movements once on module load or when tab opens
 function loadAllMovements() {
-  // Optional: show loading spinner if desired
   google.script.run
     .withSuccessHandler(function(data) {
-      allMovementsCache = data || [];
+      const rows = Array.isArray(data) ? data : [];
+      allMovementsCache = rows.map(r => ({
+        ...r,
+        dateStr: r.timestamp ? toSantiagoDateFromTimestamp(r.timestamp) : "",
+        timeStr: r.timestamp ? toSantiagoTimeFromTimestamp(r.timestamp) : ""
+      }));
+
       console.log("All movements cached:", allMovementsCache.length);
-      
-      // Trigger initial filter using whatever date is currently selected in the UI
       filterMovementsByDate();
     })
     .withFailureHandler(function(err) {
@@ -2860,8 +2945,8 @@ function loadAllMovements() {
 
 // 2. Filter locally by selected date and search/type parameters
 function filterMovementsByDate() {
-  const dateFromVal = document.getElementById("daily_filter_date_from").value; // e.g. "YYYY-MM-DD"
-  const dateToVal = document.getElementById("daily_filter_date_to").value;     // e.g. "YYYY-MM-DD"
+  const dateFromVal = document.getElementById("daily_filter_date_from")?.value; // e.g. "YYYY-MM-DD"
+  const dateToVal = document.getElementById("daily_filter_date_to")?.value;     // e.g. "YYYY-MM-DD"
   const siteFilterVal = (document.getElementById("daily_filter_site")?.value || "").toLowerCase().trim();
 
   if (!dateFromVal && !dateToVal && !siteFilterVal) {
@@ -2870,11 +2955,11 @@ function filterMovementsByDate() {
   }
 
   // Filter cache by matching the selected date range (inclusive)
+  // Dates are already normalized to Santiago timezone in loadAllMovements()
   const filteredRecords = allMovementsCache.filter(r => {
-    if (!r.timestamp) return false;
-    const rDateStr = new Date(r.timestamp).toISOString().split('T')[0];
-    if (dateFromVal && rDateStr < dateFromVal) return false;
-    if (dateToVal && rDateStr > dateToVal) return false;
+    if (!r.dateStr) return false;
+    if (dateFromVal && r.dateStr < dateFromVal) return false;
+    if (dateToVal && r.dateStr > dateToVal) return false;
     if (siteFilterVal && String(r.site || "").toLowerCase() !== siteFilterVal) return false;
     return true;
   });
@@ -2893,7 +2978,8 @@ function applyLiveFilters() {
 
   const filtered = allMovementsCache.filter(r => {
     // Date range match (from <= date <= to, inclusive)
-    const rDateStr = r.timestamp ? new Date(r.timestamp).toISOString().split('T')[0] : "";
+    // r.dateStr is already normalized to Santiago timezone in loadAllMovements()
+    const rDateStr = r.dateStr || "";
     const matchesDate =
       (rDateStr &&
         (!dateFromVal || rDateStr >= dateFromVal) &&

@@ -99,11 +99,13 @@ const COLUMN_MIGRATIONS = [
   ['hse_signatures', 'match_timestamp', 'TEXT'],
   ['hse_signatures', 'items_count', 'INTEGER DEFAULT 0'],
   ['hse_signatures', 'items_json', 'TEXT'],
+  ['sub_areas', 'suffix', 'TEXT'],
   // Reference tables used by the Google Sheets sync routes.
   ['sites', 'email', 'TEXT'],
   ['sites', 'address', 'TEXT'],
   ['sites', 'latitude', 'REAL'],
   ['sites', 'longitude', 'REAL'],
+  ['sites', 'suffix', 'TEXT'],
   ['categories', 'updated_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
   ['brands', 'updated_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
   ['suppliers', 'updated_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
@@ -114,6 +116,18 @@ const COLUMN_MIGRATIONS = [
   ['users', 'sign_link', 'TEXT'],
   ['users', 'created_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
   ['users', 'updated_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
+  // chat groups & messages
+  ['conversations', 'group_id', 'INTEGER'],
+  ['conversations', 'is_group', 'INTEGER DEFAULT 0'],
+  ['messages', 'media_type', 'TEXT'],
+  ['messages', 'file_size', 'INTEGER'],
+  ['messages', 'replied_to', 'INTEGER'],
+  // chat participants
+  ['conversation_participants', 'is_pinned', 'INTEGER DEFAULT 0'],
+  ['conversation_participants', 'left_at', 'TEXT'],
+  // users presence
+  ['users', 'last_seen', 'TEXT'],
+  ['users', 'is_online', 'INTEGER DEFAULT 0'],
 ];
 
 // Reads schema.sql and returns the CREATE TABLE statements it contains.
@@ -155,6 +169,26 @@ function applyMigrations(sqlite) {
     } catch (err) {
       console.error(`[db] migration ${table}.${column} failed:`, err.message);
     }
+  }
+
+  // Ensure inventory_movements.movement_id has a UNIQUE index for ON CONFLICT(movement_id) upserts
+  try {
+    const idxList = sqlite.prepare("PRAGMA index_list('inventory_movements')").all();
+    const hasUniqueMovementId = idxList.some((idx) => {
+      if (!idx.unique) return false;
+      const cols = sqlite.prepare(`PRAGMA index_info('${idx.name}')`).all();
+      return cols.length === 1 && cols[0].name === 'movement_id';
+    });
+    if (!hasUniqueMovementId) {
+      sqlite.exec(`
+        DELETE FROM inventory_movements
+        WHERE id NOT IN (SELECT MAX(id) FROM inventory_movements GROUP BY movement_id);
+        DROP INDEX IF EXISTS idx_inventory_movements_movement_id;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_movements_movement_id ON inventory_movements(movement_id);
+      `);
+    }
+  } catch (err) {
+    console.error('[db] migration idx_inventory_movements_movement_id failed:', err.message);
   }
 
   // Ensure default roles and permissions are seeded
@@ -289,12 +323,12 @@ class Database {
 
   async batch(statements) {
     if (this._sqlite) {
-      return statements.map(s => {
+      return this._sqlite.transaction(() => statements.map(s => {
         if (s instanceof SqliteStatement) {
           return s.stmt.run(...s._bindings);
         }
         return s && s.raw ? s.raw.run() : null;
-      });
+      }))();
     }
     return this.env.DB.batch(statements.map(s => s.raw));
   }

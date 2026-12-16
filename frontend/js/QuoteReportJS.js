@@ -793,8 +793,9 @@
     loading.classList.remove("d-none");
     content.classList.add("d-none");
 
-    google.script.run
-      .withSuccessHandler(function (rows) {
+    (async function () {
+      try {
+        const rows = await RECON_API.getHistoryData();
         quoteReportRows = Array.isArray(rows) ? rows : [];
         quoteReportGroups = buildReportGroups(quoteReportRows);
         populateSelects(quoteReportRows);
@@ -807,11 +808,10 @@
         loading.classList.add("d-none");
         content.classList.remove("d-none");
         setViewMode(quoteReportViewMode);
-      })
-      .withFailureHandler(function (err) {
+      } catch (err) {
         loading.innerHTML = `<div class="alert alert-danger">${t("msg_error")}: ${String(err)}</div>`;
-      })
-      .getHistoryData();
+      }
+    })();
   };
 
 })();

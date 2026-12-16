@@ -299,6 +299,22 @@ async function runHandler(db, key, meta, rows, opts = {}) {
     for (const r of rows) {
       if (!r[0]) continue;
       out.push({ table: 'sites', record: { name: toValue(r[0]), email: toValue(r[1]), suffix: toValue(r[2]) }, keys: ['name'] });
+      // Col V (21): SubArea, Col W (22): Emails SubArea, Col X (23): Suffix.
+      // SubAreas belong to the "Workshop" site (the only site that has them).
+      const subAreaName = toValue(r[21]);
+      if (subAreaName) {
+        out.push({
+          table: 'sub_areas',
+          record: {
+            name: subAreaName,
+            email: toValue(r[22]) || null,
+            site: 'Workshop',
+            suffix: toValue(r[23]) || null,
+            active: 1,
+          },
+          keys: ['name'],
+        });
+      }
     }
     return out;
   }

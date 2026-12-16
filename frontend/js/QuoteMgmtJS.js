@@ -37,7 +37,7 @@ let groupedQuotes = [];
 
   /**
    * True while the background save of this quote is still running.
-   * Self-healing: once the bubble knows the job, a missing/DONE/ERROR status
+   * Self-healing: once the bubble knows the job, a missing/DONE/ERROR/UNKNOWN status
    * releases the lock immediately (covers jobs whose callbacks were lost, e.g.
    * the bubble card was closed), and an enqueue that never confirmed is given
    * 60s before it is treated as dead - so a quote can never stay grey forever.
@@ -48,7 +48,7 @@ let groupedQuotes = [];
     if (!entry) return false;
     if (entry.jobId && window.BgJobs && typeof window.BgJobs.status === "function") {
       const st = window.BgJobs.status(entry.jobId);
-      if (!st || st === "DONE" || st === "ERROR") {
+      if (!st || st === "DONE" || st === "ERROR" || st === "UNKNOWN") {
         delete pendingQuoteSaves[k];
         return false;
       }
@@ -192,15 +192,55 @@ let groupedQuotes = [];
   }
   window.renderQuoteStatusLegend = renderQuoteStatusLegend;
 
-  function isQuoteUserRole() {
+  function getQuoteCurrentUser_() {
+    if (window.currentUser && typeof window.currentUser === "object") {
+      return window.currentUser;
+    }
     try {
-      const u = JSON.parse(localStorage.getItem("recon_user_secure") || sessionStorage.getItem("recon_user_secure") || "null");
-      return Boolean(u && String(u.role || "").trim().toLowerCase() === "user");
+      return JSON.parse(
+        localStorage.getItem("recon_user_secure") ||
+        sessionStorage.getItem("recon_user_secure") ||
+        "null"
+      );
     } catch (e) {
-      return false;
+      return null;
     }
   }
+
+  function isQuoteUserRole() {
+    const u = getQuoteCurrentUser_();
+    return Boolean(u && String(u.role || "").trim().toLowerCase() === "user");
+  }
   window.isQuoteUserRole = isQuoteUserRole;
+
+  function applyQuoteSiteFilterRoleState_(quoteSiteSelect) {
+    if (!quoteSiteSelect) return;
+    const user = getQuoteCurrentUser_();
+    const role = String((user && user.role) || "").trim().toLowerCase();
+    const userSite = String((user && user.site) || "").trim();
+
+    if (role === "user" && userSite) {
+      const siteObj = (window.cachedSites || []).find(
+        (s) => String((s && s.name) || "").trim().toLowerCase() === userSite.toLowerCase()
+      );
+      if (siteObj) {
+        quoteSiteSelect.value = siteObj.name;
+        quoteSiteSelect.disabled = true;
+        quoteSiteSelect.style.backgroundColor = "#e9ecef";
+        quoteSiteSelect.title = "Site locked for your role";
+        quoteSiteSelect.dispatchEvent(new Event("change"));
+      }
+      return;
+    }
+
+    // Admin / Manager / Office: allow choosing "All Sites" ("") or any site
+    quoteSiteSelect.disabled = false;
+    quoteSiteSelect.style.backgroundColor = "";
+    quoteSiteSelect.title = "";
+    if (!quoteSiteSelect.value) {
+      quoteSiteSelect.value = "";
+    }
+  }
 
   function isQuotedOrLaterStatus(value) {
     return QUOTED_OR_LATER_STATUSES.includes(normalizeQuoteItemStatus(value));
@@ -502,10 +542,14 @@ let groupedQuotes = [];
           reqLastModified: "",
           reqLastModifiedIso: "",
           reqModCount: 0,
+          quoteNote: item.quoteNote || item.quote_note || "",
           items: [],
         };
       }
       groups[key].quoteId = quoteGroupQuoteId(item, groups[key].quoteId);
+      if (!groups[key].quoteNote && (item.quoteNote || item.quote_note)) {
+        groups[key].quoteNote = String(item.quoteNote || item.quote_note || "");
+      }
       mergeQuoteReqMeta(groups[key], item);
       // ðŸ• Card audit: earliest Created (ties keep the first row seen), newest
       // Last Modified, and the highest Mod Count of the card's rows. A row with
@@ -1368,6 +1412,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     };
 
     fillOptions(["filterQuoteSite"], window.cachedSites, i18n('all_sites'), true);
+    applyQuoteSiteFilterRoleState_(document.getElementById("filterQuoteSite"));
     fillOptions(["filterQuoteSupplier"], val.suppliers, i18n('all_suppliers'), true);
     fillOptions(["filterQuoteCat"], val.categories, i18n('all_categories'), true);
 
@@ -1504,6 +1549,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
             quoteLink: q.pdf_url || '',
             quotedDocUrl: q.quoted_doc_url || '',
             refCotiz: q.ref_cotiz || '',
+            quoteNote: q.quote_note || '',
             createdBy: q.created_by || '',
             createdDate: q.created_at || '',
             createdByName: q.created_by_name || '',
@@ -1550,6 +1596,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
             row.quoteLink = quote.quoteLink || '';
             row.quotedDocUrl = child.quotedDocUrl || child.quoted_doc_url || quote.quotedDocUrl || '';
             row.supplierQuoteNo = child.supplierQuoteNo || child.supplier_quote_no || quote.refCotiz || '';
+            row.quoteNote = quote.quoteNote || '';
             row.status = child.status || child.estado || quote.status || '';
             row.estado = child.estado || child.status || quote.estado || quote.status || '';
             row.currency = child.currency || quote.currency || 'CLP';
@@ -1655,18 +1702,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       "";
     
     // Get user for site lock check
-    let userJson = localStorage.getItem("recon_user_secure");
-    let isUserRole = false;
-    let userSite = "";
-    if (userJson && userJson !== "") {
-      try {
-        const user = JSON.parse(userJson);
-        isUserRole = user && user.role?.toLowerCase() === 'user';
-        userSite = user?.site || "";
-      } catch (e) {
-        console.warn("Failed to parse user from localStorage:", e);
-      }
-    }
+    const currentUser = getQuoteCurrentUser_();
+    const isUserRole = Boolean(currentUser && String(currentUser.role || "").trim().toLowerCase() === "user");
+    const userSite = String((currentUser && currentUser.site) || "").trim();
 
     const lockedCategory = String(window.quoteAllowedCategory || "").trim();
     // Only the "User" role is hard-locked to their assigned category. Every other role
@@ -2201,29 +2239,78 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       ] || {};
       const hasDiscount = it.discountPct !== undefined && it.discountPct !== null && String(it.discountPct).trim() !== "";
       const hasFreight = it.freight !== undefined && it.freight !== null && String(it.freight).trim() !== "";
+      const effDocUrl = it.clearQuotedDoc
+        ? ""
+        : (it.quotedDocUrl !== undefined ? it.quotedDocUrl : (storedRow.quotedDocUrl || storedRow.quoted_doc_url || ""));
+      const effQuoteNo = it.supplierQuoteNo !== undefined
+        ? it.supplierQuoteNo
+        : (storedRow.supplierQuoteNo || storedRow.supplier_quote_no || "");
+      const effApprovedQty = it.approvedQty !== undefined
+        ? Number(it.approvedQty)
+        : (storedRow.approvedQty !== undefined ? storedRow.approvedQty : storedRow.approved_qty);
+      const effReceivedQty = it.receivedQty !== undefined
+        ? Number(it.receivedQty)
+        : (storedRow.receivedQty !== undefined ? storedRow.receivedQty : storedRow.received_qty);
+      const effDespatchedQty = it.despatchedQty !== undefined
+        ? Number(it.despatchedQty)
+        : (storedRow.despatchedQty !== undefined ? storedRow.despatchedQty : storedRow.despatched_qty);
+      const effCurrency = it.currency || storedRow.currency || "CLP";
+      const effExchangeRate = it.exchangeRate !== undefined
+        ? it.exchangeRate
+        : (storedRow.exchangeRate !== undefined ? storedRow.exchangeRate : storedRow.exchange_rate);
+      const effNote = meta.quote_note !== undefined
+        ? String(meta.quote_note || "")
+        : (storedRow.quoteNote || storedRow.quote_note || "");
+      const effPrice = Number(it.price || 0);
+      const effQty = Number(it.qty || it.cant || 0);
+      const effTotal = Number(itemProp(it, 'total_price', 'total') || 0);
       return {
+      ...storedRow,
       ...it,
+      id: it.id || storedRow.id,
       orderId,
       // Rows of one merged card may carry different Quote IDs: keep the row's own
       // ID (used server-side for the Quote ID + Geo Code row lookup) and only fall
       // back to the card/meta ID when the row has none.
       quoteId: String(it.quoteId || meta.quoteId || originalMeta.quoteId || "").trim(),
+      quoteDbId: storedRow.quoteDbId || originalMeta.quoteDbId || "",
       supplier,
       category,
       faena: it.faena || originalMeta.faena || "",
       timestamp: it.timestamp || originalMeta.timestamp || new Date().toString(),
-      price: Number(it.price || 0),
-      total: Number(itemProp(it, 'total_price', 'total') || 0),
+      price: effPrice,
+      unit_price: effPrice,
+      total: effTotal,
+      total_price: effTotal,
       // Net unit price is always derived, never cached as an input.
       discountPct: hasDiscount ? normalizeQuoteDiscountPct(it.discountPct) : normalizeQuoteDiscountPct(storedRow.discountPct),
       freight: hasFreight ? normalizeQuoteFreight(it.freight) : normalizeQuoteFreight(storedRow.freight),
       netUnitPrice: quoteNetUnitPrice(
-        Number(it.price || 0),
+        effPrice,
         hasDiscount ? it.discountPct : storedRow.discountPct
       ),
-      cant: Number(it.qty || it.cant || 0),
+      cant: effQty,
+      qty: effQty,
+      quantity: effQty,
+      quotedQty: effQty,
+      approvedQty: effApprovedQty,
+      approved_qty: effApprovedQty,
+      receivedQty: effReceivedQty,
+      received_qty: effReceivedQty,
+      despatchedQty: effDespatchedQty,
+      despatched_qty: effDespatchedQty,
+      quotedDocUrl: effDocUrl,
+      quoted_doc_url: effDocUrl,
+      supplierQuoteNo: effQuoteNo,
+      supplier_quote_no: effQuoteNo,
+      currency: effCurrency,
+      exchangeRate: effExchangeRate,
+      exchange_rate: effExchangeRate,
+      quoteNote: effNote,
+      quote_note: effNote,
       estado: it.status || "Pending",
-      subCategory: it.subCategory || "",
+      status: it.status || "Pending",
+      subCategory: it.subCategory || storedRow.subCategory || "",
       es: it.es || it.desc || "",
       quoteLink: newPdfUrl || it.quoteLink || originalMeta.quoteLink || "",
       origGeo: it.origGeo || it.geo || "",
@@ -3203,8 +3290,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       .map(
         (item) => {
           const quotedDocUrlVal = itemProp(item, 'quoted_doc_url', 'quotedDocUrl');
-          const docCell = quotedDocUrlVal
-            ? `<a href="${attr_(quotedDocUrlVal)}" target="_blank" class="small" title="${attr_(quotedDocUrlVal)}"><i class="bi bi-paperclip"></i> ${i18n('btn_open_pdf')}</a>`
+          const docUrl = quotedDocUrlVal ? RECON_API.resolveFileUrl(quotedDocUrlVal) : "";
+          const docCell = docUrl
+            ? `<a href="${attr_(docUrl)}" target="_blank" rel="noopener" onclick="return window.RECON_API.openFileInNewTab(this.href)" class="small" title="${attr_(docUrl)}"><i class="bi bi-paperclip"></i> ${i18n('btn_open_pdf')}</a>`
             : `<span class="text-muted">${i18n('quote_doc_empty')}</span>`;
           // ðŸ”’ Quoted vs approved side by side, so a manager who reduced a line
           // during approval can still see both figures here. Only rendered once
@@ -3242,7 +3330,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       <td class="text-center quote-col-currency d-none" data-qcol="currency">${itemProp(item, 'currency') || "CLP"}</td>
       <td class="text-end quote-col-xrate d-none" data-qcol="currency">${Number(itemProp(item, 'exchange_rate', 'exchangeRate')) > 0 ? Number(itemProp(item, 'exchange_rate', 'exchangeRate')) : '<span class="text-muted">&mdash;</span>'}</td>
       <td class="text-end">${Number(itemProp(item, 'unit_price', 'price') || 0).toLocaleString("en-US")}</td>
-      <td class="text-end ${discountPct > 0 ? "text-success fw-semibold" : ""}">${price > 0 ? netUnit.toLocaleString("en-US") : '<span class="text-muted">â€”</span>'}</td>
+      <td class="text-end ${discountPct > 0 ? "text-success fw-semibold" : ""}">${price > 0 ? netUnit.toLocaleString("en-US") : '<span class="text-muted">0</span>'}</td>
       <td class="text-end">${Number(itemProp(item, 'total_price', 'total') || 0).toLocaleString("en-US")}</td>
     </tr>
   `;
@@ -3497,8 +3585,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
   };
 
   // Build <option>s for a per-row Currency select from the Validation cache
-  // (window.CachedDataVal.currencies => [{ name, symbol }]). Falls back gracefully
-  // when the cache is unavailable.
+  // (window.CachedDataVal.currencies => [{ name, code, symbol }]). Falls back
+  // gracefully when the cache is unavailable/empty.
   function quoteCurrencyOptionsHtml(selected) {
     const sel = String(selected || "").trim();
     const selUp = sel.toUpperCase();
@@ -3509,22 +3597,196 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     const seen = {};
     list.forEach((c) => {
       const name = String((c && (c.name || c.Name)) || "").trim();
-      if (!name) return;
-      const key = name.toUpperCase();
-      if (seen[key]) return;
-      seen[key] = true;
+      const code = String((c && (c.code || c.Code)) || "").trim();
+      const value = code || name;
+      if (!value) return;
+      const valKey = value.toUpperCase();
+      if (seen[valKey]) return;
+      seen[valKey] = true;
+      if (name) seen[name.toUpperCase()] = true;
       const sym = String((c && (c.symbol || c.Symbol)) || "").trim();
-      const label = sym ? name + " (" + sym + ")" : name;
-      opts.push('<option value="' + attr_(name) + '"' + (key === selUp ? " selected" : "") + ">" + attr_(label) + "</option>");
+      const display = (code && name && code.toUpperCase() !== name.toUpperCase())
+        ? (code + " - " + name)
+        : value;
+      const label = sym ? display + " (" + sym + ")" : display;
+      const isSelected = Boolean(selUp && (selUp === valKey || (name && selUp === name.toUpperCase())));
+      opts.push('<option value="' + attr_(value) + '"' + (isSelected ? " selected" : "") + ">" + attr_(label) + "</option>");
     });
-    if (sel && !seen[selUp]) {
-      opts.unshift('<option value="' + attr_(sel) + '" selected>' + attr_(sel) + "</option>");
-    }
     if (!opts.length) {
-      opts.push('<option value="CLP">CLP</option>');
+      if (sel) {
+        opts.push('<option value="' + attr_(sel) + '" selected>' + attr_(sel) + "</option>");
+      } else {
+        opts.push('<option value="CLP">CLP</option>');
+      }
     }
     return opts.join("");
   }
+
+window.initQuoteNoteField = function (editRows) {
+  var textarea = document.getElementById('quoteEditNote');
+  var suggestEl = document.getElementById('quoteNoteSuggest');
+  if (!textarea || !suggestEl) return;
+  var hi = -1, cur = [], schedule = null, suggestItems = [];
+  var hide = function () {
+    suggestEl.classList.add('d-none');
+    suggestEl.innerHTML = '';
+    hi = -1;
+    cur = [];
+    suggestItems = [];
+  };
+  var pos = function () {
+    suggestEl.classList.remove('d-none');
+    suggestEl.style.position = 'absolute';
+    suggestEl.style.top = (textarea.offsetTop + textarea.offsetHeight + 4) + 'px';
+    suggestEl.style.left = textarea.offsetLeft + 'px';
+    suggestEl.style.width = textarea.offsetWidth + 'px';
+    suggestEl.style.display = 'block';
+  };
+  var render = function () {
+    suggestEl.innerHTML = '';
+    if (!cur || !cur.length) {
+      var no = document.createElement('div');
+      no.className = 'quote-note-suggest-no-results';
+      no.textContent = typeof i18n === 'function' ? i18n('quote_note_suggest_no_results', 'No items match') : 'No items match';
+      suggestEl.appendChild(no);
+      pos();
+      return;
+    }
+    hi = 0;
+    cur.forEach(function (item, i) {
+      var div = document.createElement('div');
+      div.className = 'quote-note-suggest-item' + (i === 0 ? ' highlighted' : '');
+      div.setAttribute('role', 'option');
+      div.setAttribute('aria-selected', i === hi ? 'true' : 'false');
+      var label = document.createElement('div');
+      label.textContent = '@' + String(item.geo || '') + ' \u2014 ' + String(item.pn || '');
+      div.appendChild(label);
+      var meta = document.createElement('span');
+      meta.className = 'suggest-meta';
+      var descEn = String(item.desc || item.en || '').trim();
+      var descEs = String(item.es || '').trim();
+      var metaText = '';
+      if (descEn) metaText += descEn;
+      if (descEs) metaText += (metaText ? ' / ' : '') + descEs;
+      meta.textContent = metaText;
+      div.appendChild(meta);
+      div.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        insertSuggestion(item);
+        hide();
+        textarea.focus();
+      });
+      suggestItems.push(div);
+      suggestEl.appendChild(div);
+    });
+    pos();
+    if (suggestItems[hi]) suggestItems[hi].scrollIntoView({ block: 'nearest' });
+  };
+  var insertSuggestion = function (item) {
+    var geo = String(item.geo || '').trim();
+    var pn = String(item.pn || '').trim();
+    var descEn = String(item.desc || item.en || '').trim();
+    var descEs = String(item.es || '').trim();
+    var ref = '@' + geo + ' \u2014 ' + pn;
+    var metaParts = [];
+    if (descEn) metaParts.push(descEn);
+    if (descEs) metaParts.push(descEs);
+    if (metaParts.length) ref += ' \u2014 ' + metaParts.join(' / ');
+    var val = textarea.value;
+    var cursor = textarea.selectionStart;
+    var atIdx = val.lastIndexOf('@', cursor - 1);
+    if (atIdx >= 0) {
+      var charBeforeAt = atIdx === 0 ? '' : val.substring(atIdx - 1, atIdx);
+      if (charBeforeAt === '' || /\s/.test(charBeforeAt)) {
+        var newVal = val.substring(0, atIdx) + ref + val.substring(cursor);
+        textarea.value = newVal;
+        textarea.selectionStart = textarea.selectionEnd = atIdx + ref.length;
+        return;
+      }
+    }
+    var newVal = val.substring(0, cursor) + ref + val.substring(cursor);
+    textarea.value = newVal;
+    textarea.selectionStart = textarea.selectionEnd = cursor + ref.length;
+  };
+  var querySuggestions = function (q) {
+    q = String(q || '').toLowerCase().trim();
+    var results = [];
+    var seen = {};
+    (Array.isArray(editRows) ? editRows : []).forEach(function (it) {
+      var geo = String(it.geo || '').toLowerCase();
+      var pn = String(it.pn || '').toLowerCase();
+      var descEn = String(it.desc || it.en || '').toLowerCase();
+      var descEs = String(it.es || '').toLowerCase();
+      var key = geo + '|' + pn;
+      if (seen[key]) return;
+      if (!q || geo.indexOf(q) !== -1 || pn.indexOf(q) !== -1 || descEn.indexOf(q) !== -1 || descEs.indexOf(q) !== -1) {
+        seen[key] = true;
+        results.push(it);
+      }
+    });
+    return results;
+  };
+  textarea.addEventListener('input', function () {
+    if (schedule) clearTimeout(schedule);
+    schedule = setTimeout(function () {
+      var val = textarea.value;
+      var cursor = textarea.selectionStart;
+      var before = val.substring(0, cursor);
+      var atIdx = before.lastIndexOf('@');
+      if (atIdx >= 0) {
+        var afterAt = before.substring(atIdx + 1);
+        var prevChar = atIdx === 0 ? '' : before.substring(atIdx - 1, atIdx);
+        if (prevChar === '' || prevChar === ' ' || prevChar === '\n') {
+          var q = afterAt.trim();
+          cur = querySuggestions(q);
+          if (cur.length) {
+            render();
+          } else {
+            hide();
+          }
+        } else {
+          hide();
+        }
+      } else {
+        hide();
+      }
+    }, 150);
+  });
+  textarea.addEventListener('keydown', function (e) {
+    if (suggestEl.classList.contains('d-none')) return;
+    var items = suggestEl.querySelectorAll('.quote-note-suggest-item');
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      hi = Math.min(hi + 1, items.length - 1);
+      render();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      hi = Math.max(hi - 1, 0);
+      render();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (cur[hi]) insertSuggestion(cur[hi]);
+      hide();
+      textarea.focus();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      if (cur[hi]) insertSuggestion(cur[hi]);
+      hide();
+      textarea.focus();
+    } else if (e.key === 'Escape') {
+      hide();
+    }
+  });
+  document.addEventListener('click', function (e) {
+    if (!textarea.contains(e.target) && !suggestEl.contains(e.target)) hide();
+  });
+};
+
+window.getQuoteNoteValue = function () {
+  const el = document.getElementById("quoteEditNote");
+  return el ? String(el.value || "").trim() : undefined;
+};
 
   // ===== EDIT HANDLERS =====
   window.openEditQuote = function (index) {
@@ -3624,8 +3886,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         title: i18n('btn_edit_not_allowed'),
         html: `${i18n('lbl_quote')} ${q.orderId}:</div><br>${i18n('msg_only_quotes_despatched_or_later')}${i18n('status_despatched')}${i18n('msg_edit_protected')}`,
         confirmButtonColor: "#6c757d",
-      }).then(() => { return; }); // Exit early - fixed return in then() callback
+      });
+      return;
     }
+
+    activeQuoteDocUploads = 0;
 
     window._editingQuote = {
       index, // can keep for UI, but not for DB
@@ -3636,6 +3901,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       site: q.site || "",
       supplierQuoteNo: "",
       quotedDoc: { url: "", fileName: "" },
+      quote_note: q.quoteNote || q.quote_note || "",
     };
 
     // Bottom toolbar for Quote No + Document is exclusively for assigning
@@ -3652,7 +3918,17 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     if (docStatusEl) {
       docStatusEl.innerHTML = `<span class="text-muted">${escHtml_(i18n("quote_doc_empty", "No document uploaded"))}</span>`;
     }
-    
+
+    // Initialize Quote Note textbox
+    const noteTextarea = document.getElementById("quoteEditNote");
+    if (noteTextarea) {
+      noteTextarea.value = String(window._editingQuote.quote_note || "");
+    }
+    // Init @-mention suggestions for items in this quote
+    if (typeof window.initQuoteNoteField === "function") {
+      window.initQuoteNoteField(editRows);
+    }
+
         const summary = document.getElementById("quoteEditSummary");
     summary.innerHTML = `<div><strong>${i18n('lbl_req')}:</strong> ${q.orderId} &nbsp; <strong>${i18n('lbl_supplier')}:</strong> ${q.supplier} &nbsp; <strong>${i18n('lbl_category')}:</strong> ${q.category} &nbsp; <strong>${i18n('lbl_date', 'Date')}:</strong> ${escHtml_(q.date || q.createdDate || "-")}</div>`;
     // ðŸ• AUDIT LINE: when this quote was created and who last changed it (Quotes
@@ -3766,11 +4042,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           : 0;
         const origGeo = it.origGeo || it.geo || "";
         const origPn = it.origPn || it.pn || it.p || "";
-        const currencySel = String(it.currency || "CLP").trim() || "CLP";
+        const currencySel = String(it.currency || "").trim();
         const exchangeVal = (it.exchangeRate !== undefined && it.exchangeRate !== null && String(it.exchangeRate).trim() !== "")
           ? (Number(it.exchangeRate) || 0)
           : "";
-        return `<tr data-row="${i}" data-quote-id="${attr_(it.quoteId || it.quote_id || q.quoteId || q.quoteDbId || '')}" data-orig-recv="${storedRecv}" data-orig-sent="${qty}" data-orig-approved="${qtys.approved}" data-orig-despatched="${it.despatchedQty || it.despatched_qty || 0}" data-qty-frozen="${qtyFrozen ? "1" : "0"}" data-orig-cat="${attr_(it.category || "")}" data-orig-sub="${attr_(it.subCategory || "")}" data-orig-discount="${discountPct}" data-orig-freight="${freightVal}" data-saved-quote-no="${attr_(it.supplierQuoteNo)}" data-saved-doc-url="${attr_(it.quotedDocUrl)}" data-saved-doc-name="${attr_(quoteDocFileNameFromUrl(it.quotedDocUrl))}" data-pending-doc="" data-clear-doc="0">
+        return `<tr data-row="${i}" data-item-id="${attr_(it.id || '')}" data-quote-id="${attr_(it.quoteId || it.quote_id || q.quoteId || q.quoteDbId || '')}" data-orig-recv="${storedRecv}" data-orig-sent="${qty}" data-orig-approved="${qtys.approved}" data-orig-despatched="${it.despatchedQty || it.despatched_qty || 0}" data-qty-frozen="${qtyFrozen ? "1" : "0"}" data-orig-cat="${attr_(it.category || "")}" data-orig-sub="${attr_(it.subCategory || "")}" data-orig-discount="${discountPct}" data-orig-freight="${freightVal}" data-saved-quote-no="${attr_(it.supplierQuoteNo)}" data-saved-doc-url="${attr_(it.quotedDocUrl)}" data-saved-doc-name="${attr_(quoteDocFileNameFromUrl(it.quotedDocUrl))}" data-pending-doc="" data-clear-doc="0" data-uploading-doc="0">
         <td class="text-center"><input type="checkbox" class="form-check-input edit-item-select" data-i="${i}"></td>
         <td>
           <div class="d-flex align-items-center gap-2">
@@ -3908,7 +4184,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
 
         <!-- Net unit price (read-only): Price x (1 - Discount %) -->
         <td class="text-end">
-          <span class="edit-net-unit fw-semibold ${discountPct > 0 ? "text-success" : "text-muted"}">${price > 0 ? netUnit.toLocaleString("en-US") : "â€”"}</span>
+          <span class="edit-net-unit fw-semibold ${discountPct > 0 ? "text-success" : "text-muted"}">${price > 0 ? netUnit.toLocaleString("en-US") : "0"}</span>
         </td>
 
         <!-- Total (auto-calculated) -->
@@ -4050,6 +4326,10 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       if (!tr) return;
       const host = tr.querySelector(".edit-doc-actions");
       if (!host) return;
+      if (tr.dataset.uploadingDoc === "1") {
+        host.innerHTML = `<span class="small text-primary"><span class="spinner-border spinner-border-sm me-1"></span></span>`;
+        return;
+      }
       const sel = tr.querySelector(".edit-status");
       const status = normalizeQuoteItemStatus(sel ? sel.value : "");
       const pending = String(tr.dataset.pendingDoc || "").trim();
@@ -4062,7 +4342,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
 
       let html = "";
       if (savedUrl) {
-        html += `<a href="${attr_(savedUrl)}" target="_blank" rel="noopener" class="text-success" title="${attr_(fileName || savedUrl)}"><i class="bi bi-paperclip"></i></a>`;
+        const resolvedUrl = RECON_API.resolveFileUrl(savedUrl);
+        html += `<a href="${attr_(resolvedUrl)}" target="_blank" rel="noopener" onclick="return window.RECON_API.openFileInNewTab(this.href)" class="text-success" title="${attr_(fileName || resolvedUrl)}"><i class="bi bi-paperclip"></i></a>`;
         if (fileName) {
           html += `<span class="small text-muted text-truncate d-inline-block" style="max-width:110px;" title="${attr_(fileName)}">${escHtml_(fileName)}</span>`;
         }
@@ -4300,7 +4581,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           // ðŸ’° Keep the derived net unit price next to the price in sync while typing.
           const netSpan = tr.querySelector(".edit-net-unit");
           if (netSpan) {
-            netSpan.textContent = netUnit > 0 ? netUnit.toLocaleString("en-US") : "â€”";
+            netSpan.textContent = netUnit > 0 ? netUnit.toLocaleString("en-US") : "0";
             netSpan.classList.toggle("text-success", normalizeQuoteDiscountPct(discountBarInput ? discountBarInput.value : 0) > 0);
             netSpan.classList.toggle("text-muted", !(normalizeQuoteDiscountPct(discountBarInput ? discountBarInput.value : 0) > 0));
           }
@@ -4350,7 +4631,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         const price = Number(priceInput ? priceInput.value : 0);
         const netUnit = quoteNetUnitPrice(price, pct);
         if (netSpan) {
-          netSpan.textContent = netUnit > 0 ? netUnit.toLocaleString("en-US") : "â€”";
+          netSpan.textContent = netUnit > 0 ? netUnit.toLocaleString("en-US") : "0";
           netSpan.classList.toggle("text-success", pct > 0);
           netSpan.classList.toggle("text-muted", !(pct > 0));
         }
@@ -4459,21 +4740,23 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
 
   // Best-effort display name for a Drive URL. The sheet stores only the URL, so the
   // file name is recovered from its last path segment for the per-line doc cell.
+  let activeQuoteDocUploads = 0;
+
   function quoteDocFileNameFromUrl(url) {
     const s = String(url || "").trim();
     if (!s) return "";
     const tail = s.split("?")[0].split("#")[0].split("/").filter(Boolean).pop() || "";
-    if (!tail || tail === "view" || tail === "d") return "";
+    if (!tail || tail === "view" || tail === "d" || tail === "download") return "";
     return decodeURIComponent(tail).slice(0, 120);
   }
 
   window.pickQuoteDoc = function () {
     const input = document.getElementById("quoteEditDocFile");
-    if (input) input.click();
+    if (input && !input.disabled) input.click();
   };
 
-  // Read an image file, downscale to a sane max dimension and re-encode as JPEG
-  // (drops EXIF + alpha, massively shrinks phone photos).
+  // Read an image file, downscale to a sane max dimension and re-encode as a
+  // JPEG File/Blob (drops EXIF + alpha, massively shrinks phone photos).
   function compressImageToJpeg(file, maxDim = DOC_MAX_DIM, quality = DOC_JPEG_QUALITY) {
     return new Promise((resolve, reject) => {
       try {
@@ -4491,7 +4774,23 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
                 canvas.height = h;
                 const ctx = canvas.getContext("2d");
                 ctx.drawImage(img, 0, 0, w, h);
-                resolve(canvas.toDataURL("image/jpeg", quality));
+                if (typeof canvas.toBlob === "function") {
+                  canvas.toBlob(function (blob) {
+                    if (!blob || (file.size && blob.size >= file.size && /\.jpe?g$/i.test(file.name))) {
+                      resolve(file);
+                      return;
+                    }
+                    const base = String(file.name || "quote-doc").replace(/\.[^.]+$/, "");
+                    try {
+                      resolve(new File([blob], base + ".jpg", { type: "image/jpeg", lastModified: Date.now() }));
+                    } catch (e) {
+                      blob.name = base + ".jpg";
+                      resolve(blob);
+                    }
+                  }, "image/jpeg", quality);
+                } else {
+                  resolve(file);
+                }
               } catch (e) { reject(e); }
             };
             img.onerror = () => reject(new Error("image decode failed"));
@@ -4504,19 +4803,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     });
   }
 
-  // Read a PDF file as a base64 data URL and store it as-is (no rasterization).
-  function readPdfAsDataUrl(file) {
-    return new Promise((resolve, reject) => {
-      try {
-        const reader = new FileReader();
-        reader.onload = function () { resolve(reader.result); };
-        reader.onerror = () => reject(new Error("file read failed"));
-        reader.readAsDataURL(file);
-      } catch (e) { reject(e); }
-    });
-  }
-
-  // Upload the compressed pages to Drive.
+  // Upload the file (compressed JPEG for images, original file for PDFs) to storage.
   // With `targetTr`, the file belongs to that ONE line: the URL is stashed on the
   // row (data-pending-doc) and never touches the shared toolbar or other lines.
   // Without it, the file is a bulk upload and lands in meta.quotedDoc, where it is
@@ -4544,18 +4831,31 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       return;
     }
 
+    let uploadReleased = false;
+    const releaseUpload = () => {
+      if (!uploadReleased) {
+        uploadReleased = true;
+        activeQuoteDocUploads = Math.max(0, activeQuoteDocUploads - 1);
+      }
+      if (targetTr) targetTr.dataset.uploadingDoc = "0";
+    };
+
+    activeQuoteDocUploads++;
+    if (targetTr) targetTr.dataset.uploadingDoc = "1";
+
     const statusEl = targetTr ? null : document.getElementById("quoteEditDocStatus");
     const cellStatus = targetTr ? targetTr.querySelector(".edit-doc-actions") : null;
-    if (statusEl) statusEl.innerHTML = `<span class="text-primary">${i18n("msg_doc_processing")}</span>`;
+    if (statusEl) statusEl.innerHTML = `<span class="text-primary"><span class="spinner-border spinner-border-sm me-1"></span>${i18n("msg_doc_processing")}</span>`;
     if (cellStatus) cellStatus.innerHTML = `<span class="small text-primary"><span class="spinner-border spinner-border-sm me-1"></span></span>`;
 
-    const finish = (pages) => {
-      RECON_API.uploadFile(file)
+    const finish = (fileToUpload) => {
+      RECON_API.uploadFile(fileToUpload, "quotes")
         .then(function (res) {
+          releaseUpload();
           if (res && res.status === 'success' && res.data) {
             const fileId = res.data.id;
-            const fileName = res.data.original_name;
-            const downloadUrl = `/api/v1/files/${fileId}/download`;
+            const fileName = res.data.original_name || fileToUpload.name || file.name;
+            const downloadUrl = RECON_API.getFileDownloadUrl(fileId);
             if (targetTr) {
               // Per-line: stash on the row so only this line receives the file.
               targetTr.dataset.pendingDoc = downloadUrl;
@@ -4579,6 +4879,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           }
         })
         .catch(function (err) {
+          releaseUpload();
           if (statusEl) statusEl.innerHTML = "";
           console.error("Upload failed:", err);
           if (targetTr && typeof window.updateQuoteDocPreviews === "function") window.updateQuoteDocPreviews();
@@ -4587,6 +4888,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     };
 
     const onError = (err) => {
+      releaseUpload();
       if (statusEl) statusEl.innerHTML = "";
       if (targetTr && typeof window.updateQuoteDocPreviews === "function") window.updateQuoteDocPreviews();
       console.error("Compression failed:", err);
@@ -4594,13 +4896,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     };
 
     if (isPdf) {
-      readPdfAsDataUrl(file).then((dataUrl) => {
-        finish([{ name: file.name, mimeType: file.type || "application/pdf", base64: (dataUrl.split(",")[1] || "") }]);
-      }).catch(onError);
+      finish(file);
     } else {
-      compressImageToJpeg(file).then((dataUrl) => {
-        finish([{ name: file.name, mimeType: "image/jpeg", base64: (dataUrl.split(",")[1] || "") }]);
-      }).catch(onError);
+      compressImageToJpeg(file).then(finish).catch(onError);
     }
 
   }
@@ -4616,6 +4914,15 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     event.stopPropagation();
     const zone = event.currentTarget;
     if (zone) zone.classList.remove("quote-doc-drop-active");
+    const fileInput = document.getElementById("quoteEditDocFile");
+    if (fileInput && fileInput.disabled) {
+      Swal.fire(
+        i18n("msg_warning"),
+        i18n("quote_doc_no_selection", "Tick the lines this quote no. / document applies to. Nothing was selected, so it would not be applied to any line."),
+        "warning"
+      );
+      return;
+    }
 
     const transfer = event.dataTransfer;
     const files = transfer && transfer.files ? Array.from(transfer.files) : [];
@@ -4759,6 +5066,17 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     }
     if (quoteNoInputEl) quoteNoInputEl.classList.remove("is-invalid");
 
+    // Guard against saving while a supplier document upload is still in flight,
+    // otherwise the save could proceed with stale/empty document URLs.
+    if (activeQuoteDocUploads > 0) {
+      Swal.fire(
+        i18n("msg_warning"),
+        i18n("msg_quote_doc_uploading", "A supplier quotation document is still uploading. Please wait for the upload to finish, then click Save."),
+        "warning"
+      );
+      return;
+    }
+
     // Lock the Save button with a spinner while the server call is in flight so
     // the user sees progress and cannot fire duplicate saves.
     const saveBtn = document.getElementById("btnSaveEditedQuote");
@@ -4775,13 +5093,39 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       saveBtn.disabled = true;
       saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> ' + i18n("draft_saving");
     }
-    const items = rows.map((tr, idx) => {
+
+    let items;
+    let payload;
+    try {
+    const discountBarEl = document.getElementById("quoteEditDiscount");
+    const freightBarEl = document.getElementById("quoteEditFreight");
+    const quoteDiscountRaw = (discountBarEl && !discountBarEl.disabled)
+      ? String(discountBarEl.value || "").trim() : null;
+    const quoteFreightRaw = (freightBarEl && !freightBarEl.disabled)
+      ? String(freightBarEl.value || "").trim() : null;
+    const origRows = Array.isArray(editRows) && editRows.length ? editRows : [];
+    const quoteOrigDiscount = (meta.origDiscountPct !== undefined && meta.origDiscountPct !== null)
+      ? (Number(meta.origDiscountPct) || 0)
+      : origRows.reduce(
+          (found, it) => (found > 0 ? found : normalizeQuoteDiscountPct(it.discountPct)), 0);
+    const quoteOrigFreight = (meta.origFreight !== undefined && meta.origFreight !== null)
+      ? (Number(meta.origFreight) || 0)
+      : origRows.reduce(
+          (found, it) => (found > 0 ? found : normalizeQuoteFreight(it.freight)), 0);
+    const quoteDiscountValue = quoteDiscountRaw === null ? undefined
+      : (quoteDiscountRaw !== "" ? normalizeQuoteDiscountPct(quoteDiscountRaw)
+        : (quoteOrigDiscount !== 0 ? 0 : undefined));
+    const quoteFreightValue = quoteFreightRaw === null ? undefined
+      : (quoteFreightRaw !== "" ? normalizeQuoteFreight(quoteFreightRaw)
+        : (quoteOrigFreight !== 0 ? 0 : undefined));
+
+    items = rows.map((tr) => {
       const geoEl = tr.querySelector(".edit-geo-label");
 
       const status = normalizeQuoteItemStatus(tr.querySelector(".edit-status")?.value);
       const origGeo = geoEl?.dataset.origGeo || "";
       const origPn = tr.querySelector(".edit-pn")?.dataset.origPn || "";
-      const currentGeo = geoEl?.innerText || "";
+      const currentGeo = String(geoEl?.innerText || "").trim();
       const currentPn = tr.querySelector(".edit-pn")?.value || "";
 
       // Get receivedQty (editable field) - this is what USER changes
@@ -4813,14 +5157,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         ? (Number(approvedQtyInput.value) || 0)
         : undefined;
 
-      console.log(`Item ${idx}:`, { origGeo, origPn, currentGeo, currentPn, status });
-
       // Supplier quote no + quoted doc are PER LINE. The bulk toolbar only fills the
       // TICKED rows, so a supplier that quotes part of the items in COT-001 and the
       // rest in COT-002 keeps each line's own document instead of the last upload
       // stamping over every Quoted+ line.
       const quotedOrLater = isQuotedOrLaterStatus(status);
-      const toolbarNo = String(document.getElementById("quoteEditSupplierNo")?.value || "").trim();
       const rowSelected = !!tr.querySelector(".edit-item-select")?.checked;
 
       // The row's own Quote No input always wins: it is seeded from the stored
@@ -4833,8 +5174,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         supplierQuoteNo = undefined;                  // preserve whatever is stored
       } else if (rowNo) {
         supplierQuoteNo = rowNo;                      // per-line input wins
-      } else if (rowSelected && toolbarNo) {
-        supplierQuoteNo = toolbarNo;                  // bulk fill, ticked rows only
+      } else if (rowSelected && quoteNoVal) {
+        supplierQuoteNo = quoteNoVal;                 // bulk fill, ticked rows only
       } else {
         supplierQuoteNo = savedNo || undefined;
       }
@@ -4844,7 +5185,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       // blanks the cell instead of preserving it.
       const clearedDoc = tr.dataset.clearDoc === "1";
       const pendingDoc = String(tr.dataset.pendingDoc || "").trim();
-      const bulkDoc = rowSelected ? (window._editingQuote?.quotedDoc?.url || "").trim() : "";
+      const rowBulkDoc = rowSelected ? bulkDocUrl : "";
       const savedDoc = String(tr.dataset.savedDocUrl || "").trim();
       let quotedDocUrl;
       let clearQuotedDoc = false;
@@ -4855,8 +5196,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         clearQuotedDoc = true;
       } else if (pendingDoc) {
         quotedDocUrl = pendingDoc;
-      } else if (bulkDoc) {
-        quotedDocUrl = bulkDoc;
+      } else if (rowBulkDoc) {
+        quotedDocUrl = rowBulkDoc;
       } else {
         quotedDocUrl = savedDoc || undefined;
       }
@@ -4864,41 +5205,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       const currencyVal = String(tr.querySelector(".edit-currency")?.value || "").trim();
       const exchangeRaw = String(tr.querySelector(".edit-exchange")?.value || "").trim();
 
-      // ðŸ’° QUOTE-LEVEL commercials: ONE discount % + ONE transport for the whole
-      // quote, read from the bar (not from any row). `undefined` means "server
-      // keeps the stored value", so simply opening and saving a quote can never
-      // wipe commercials it never touched:
-      //   - USER role: bar is disabled -> never sent (server would lock them);
-      //   - blank bar on a quote that already held a figure -> 0 (cleared);
-      //   - blank bar that was already blank -> undefined (nothing to change).
-      // Every row carries the SAME discount %; the SAME freight is replicated
-      // on every row for auditability but counted once (carrier row only).
-      const discountBarEl = document.getElementById("quoteEditDiscount");
-      const freightBarEl = document.getElementById("quoteEditFreight");
-      const quoteDiscountRaw = (discountBarEl && !discountBarEl.disabled)
-        ? String(discountBarEl.value || "").trim() : null;
-      const quoteFreightRaw = (freightBarEl && !freightBarEl.disabled)
-        ? String(freightBarEl.value || "").trim() : null;
-      // Original commercials of this quote: prefer the snapshot taken when the
-      // modal opened (meta), falling back to the module-level editRows so an
-      // interrupted/stale open can never throw while building the payload.
-      const origRows = Array.isArray(editRows) && editRows.length ? editRows : [];
-      const quoteOrigDiscount = (meta.origDiscountPct !== undefined && meta.origDiscountPct !== null)
-        ? (Number(meta.origDiscountPct) || 0)
-        : origRows.reduce(
-            (found, it) => (found > 0 ? found : normalizeQuoteDiscountPct(it.discountPct)), 0);
-      const quoteOrigFreight = (meta.origFreight !== undefined && meta.origFreight !== null)
-        ? (Number(meta.origFreight) || 0)
-        : origRows.reduce(
-            (found, it) => (found > 0 ? found : normalizeQuoteFreight(it.freight)), 0);
-      const quoteDiscountValue = quoteDiscountRaw === null ? undefined
-        : (quoteDiscountRaw !== "" ? normalizeQuoteDiscountPct(quoteDiscountRaw)
-          : (quoteOrigDiscount !== 0 ? 0 : undefined));
-      const quoteFreightValue = quoteFreightRaw === null ? undefined
-        : (quoteFreightRaw !== "" ? normalizeQuoteFreight(quoteFreightRaw)
-          : (quoteOrigFreight !== 0 ? 0 : undefined));
-
       return {
+        id: tr.dataset.itemId || undefined,
         orderId: meta.orderId,
         quoteId: tr.dataset.quoteId || meta.quoteId,
         origGeo: origGeo,
@@ -5076,16 +5384,17 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     }
 
     const newStatus = "Pending";
-    console.log("Calling updateQuoteWithItems with items:", items);
-    console.log("[saveEditedQuote] meta.quoteId:", meta.quoteId, "meta:", meta);
+    const quoteNoteVal = typeof window.getQuoteNoteValue === "function"
+      ? window.getQuoteNoteValue()
+      : undefined;
 
-    const payload = {
-
+    payload = {
       orderId: meta.orderId,
       quoteId: meta.quoteId,
       supplier: meta.supplier,
       category: meta.category,
       quotedDocUrl: bulkDocUrl || undefined,
+      quote_note: quoteNoteVal,
       items: items,
       status: newStatus,
       currentUserEmail: (() => {
@@ -5100,78 +5409,33 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           return '';
         }
       })()
-    }
-
-    // ===== SAVE: fire-and-forget (background) =====
-    // The slow part (PDF + notification email + stock) runs server-side while
-    // this call returns: the modal closes right away, the floating bubble
-    // (bottom-right) shows live progress, and the user can move on to the next
-    // quote. Falls back to the original synchronous call when the bubble is
-    // not available (standalone / legacy pages).
-    var __useBg = !!(window.BgJobs && window.bgFireAndForget);
-    if (__useBg) {
-      var __userEmail = '';
-      try {
-        var __ust = localStorage.getItem('recon_user_secure');
-        if (__ust && __ust !== '') { var __u = JSON.parse(__ust); __userEmail = __u.email; }
-        else { __userEmail = window.currentUser?.email || ''; }
-      } catch (e) { __userEmail = ''; }
-      // ðŸ• LOCK: grey this card and refuse re-edits from the moment the save is
-      // fired until the job reports DONE/ERROR (released in onDone below, and on
-      // an enqueue failure so a failed start can never leave the card stuck).
-      var __pendingKey = quoteSaveKeyOf(meta);
-      markQuoteSavePending(__pendingKey);
-      refreshQuoteCards_();
-      window.bgFireAndForget({
-        fn: "updateQuoteWithItems",
-        args: [payload],
-        kind: "QUOTE",
-        refId: payload.quoteId || '',
-        title: "Quote " + (payload.quoteId || payload.orderId || ''),
-        userEmail: __userEmail,
-        onDone: function (job) {
-          try {
-            if (job.status === "DONE") {
-              syncQuoteCachesAfterSave(meta, items, job.pdfUrl || "");
-              if (window.Swal) Swal.fire(i18n('msg_success'), i18n('status_saved') + " " + i18n('msg_quote_updated'), "success");
-            } else if (window.Swal) {
-              Swal.fire(i18n('btn_error'), String(job.error || job.step || "Background job failed") + " â€” " + i18n('msg_refresh_hint', "Refresh the list to see the latest data."), "error");
-            }
-          } catch (e) {}
-          // Release the card lock LAST: an errored job must unlock too, or the
-          // quote would stay greyed (and uneditable) forever.
-          clearQuoteSavePending(__pendingKey);
-          refreshQuoteCards_();
-        }
-      }).then(function (fired) {
-        // Enqueue + launch round-trip finished. On success the UI is freed NOW
-        // (modal closes; the bubble keeps reporting progress). On failure keep
-        // the modal open and restore the Save button so the user can retry.
-        restoreSaveBtn();
-        if (!fired || !fired.ok || !fired.jobId) {
-          // Nothing is running server-side: release the lock immediately.
-          clearQuoteSavePending(__pendingKey);
-          refreshQuoteCards_();
-          if (window.Swal) Swal.fire(i18n('btn_error'), i18n('lbl_server_error') + ": could not start the background save.", "error");
-          return;
-        }
-        // Hand the job id to the lock so it can self-heal if the job record
-        // disappears (bubble card closed) - see isQuoteSavePending.
-        setQuoteSaveJobId(__pendingKey, fired.jobId);
-        var editModalEl = document.getElementById("quoteEditModal");
-        var detailsModalEl = document.getElementById("quoteDetailsModal");
-        if (editModalEl) bootstrap.Modal.getOrCreateInstance(editModalEl).hide();
-        if (detailsModalEl) bootstrap.Modal.getOrCreateInstance(detailsModalEl).hide();
-        if (window.resetQuoteDocToolbar) window.resetQuoteDocToolbar();
-      });
+    };
+    } catch (buildErr) {
+      console.error("[saveEditedQuote] Failed to prepare save payload:", buildErr);
+      restoreSaveBtn();
+      if (window.Swal) Swal.fire(i18n("msg_error"), String(buildErr && buildErr.message || buildErr), "error");
       return;
     }
 
+    // Direct save: updateQuoteWithItems completes in a single HTTP request and
+    // returns once the DB write finishes, avoiding extra bgEnqueueJob + /jobs
+    // polling round-trips and stuck floating-bubble callbacks.
+    const __pendingKey = quoteSaveKeyOf(meta);
+    markQuoteSavePending(__pendingKey);
+    refreshQuoteCards_();
+
     google.script.run
       .withSuccessHandler(function (response) {
-        const newPdfUrl = response ? response.pdfUrl : "";
-        syncQuoteCachesAfterSave(meta, items, newPdfUrl);
         restoreSaveBtn();
+        clearQuoteSavePending(__pendingKey);
+        if (response && response.success === false) {
+          refreshQuoteCards_();
+          if (window.Swal) Swal.fire(i18n('btn_error'), String(response.message || response.error || i18n('lbl_server_error')), "error");
+          return;
+        }
+        const newPdfUrl = response ? response.pdfUrl : "";
+        if (payload.quote_note !== undefined) meta.quote_note = payload.quote_note;
+        syncQuoteCachesAfterSave(meta, items, newPdfUrl);
         var editModalEl = document.getElementById("quoteEditModal");
         var detailsModalEl = document.getElementById("quoteDetailsModal");
         if (editModalEl) bootstrap.Modal.getOrCreateInstance(editModalEl).hide();
@@ -5182,7 +5446,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       .withFailureHandler(function (err) {
         console.error(`${i18n('lbl_server_error')}:`, err);
         restoreSaveBtn();
-        if (window.Swal) Swal.fire(i18n('btn_error'), String(err), "error");
+        clearQuoteSavePending(__pendingKey);
+        refreshQuoteCards_();
+        if (window.Swal) Swal.fire(i18n('btn_error'), String(err && err.message || err), "error");
       })
       .updateQuoteWithItems(payload);
   };
@@ -5562,7 +5828,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           const docsHtml = (mainPdf || docUrls.length)
             ? `<div class="d-flex justify-content-center gap-1 mt-1">` +
               (mainPdf ? `<a href="${attr_(mainPdf)}" target="_blank" class="btn btn-sm btn-outline-danger py-0 px-1" title="${attr_(i18n('btn_open_pdf', 'Open PDF') + (quoteNoTip ? " â€” " + quoteNoTip : ""))}" onclick="event.stopPropagation()"><i class="bi bi-file-pdf"></i></a>` : "") +
-              (docUrls.length ? `<a href="${attr_(docUrls[0])}" target="_blank" class="btn btn-sm btn-outline-secondary py-0 px-1" title="${attr_((i18n('lbl_quoted_doc', 'Quoted Doc') + (docUrls.length > 1 ? " (1/" + docUrls.length + ")" : "")) + (docsTitle ? " â€” " + docsTitle : ""))}" onclick="event.stopPropagation()"><i class="bi bi-paperclip"></i>${docUrls.length > 1 ? `<span class="ms-1" style="font-size:.65rem;">+${docUrls.length - 1}</span>` : ""}</a>` : "") +
+              (docUrls.length ? `<a href="${attr_(RECON_API.resolveFileUrl(docUrls[0]))}" target="_blank" rel="noopener" onclick="event.stopPropagation(); return window.RECON_API.openFileInNewTab(this.href)" class="btn btn-sm btn-outline-secondary py-0 px-1" title="${attr_((i18n('lbl_quoted_doc', 'Quoted Doc') + (docUrls.length > 1 ? " (1/" + docUrls.length + ")" : "")) + (docsTitle ? " â€” " + docsTitle : ""))}"><i class="bi bi-paperclip"></i>${docUrls.length > 1 ? `<span class="ms-1" style="font-size:.65rem;">+${docUrls.length - 1}</span>` : ""}</a>` : "") +
               `</div>`
             : "";
           // ðŸ’° Quote-level transport, printed ONCE in this supplier's column: the
@@ -6294,18 +6560,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     console.log("Initializing QuoteMgmt module...");
     
     // Parse user safely with error handling
-    let userJson = localStorage.getItem("recon_user_secure");
-    let user = null;
-    try {
-      if (userJson && userJson !== "") {
-        user = JSON.parse(userJson);
-      }
-    } catch (e) {
-      console.warn("Failed to parse user from localStorage:", e);
-    }
-    
+    const user = getQuoteCurrentUser_();
+    const userRoleLower = String((user && user.role) || "").trim().toLowerCase();
+
     window.quoteAllowedCategory =
-      !user || user.role.toLowerCase() === "admin" || !user.position
+      !user || userRoleLower === "admin" || !user.position
         ? ""
         : String(user.position || "").trim();
     window.attemptQuoteDropdownPopulation();
@@ -6320,33 +6579,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         window.cachedSites
           .map((s) => `<option value="${s.name}">${s.name}</option>`)
           .join("");
-
-      try {
-        if (userJson && userJson !== "") {
-          user = JSON.parse(userJson);
-        }
-      } catch (e) {
-        console.warn("Failed to parse user for site lock:", e);
-      }
-
-      if (user) {
-        if (user.role.toLowerCase() === "user" && user.site) {
-          // USER role: LOCK to their assigned site
-          const siteObj = window.cachedSites.find(s => s.name === user.site);
-          if (siteObj) {
-            quoteSiteSelect.value = siteObj.name;
-            quoteSiteSelect.disabled = true;
-            quoteSiteSelect.style.backgroundColor = "#e9ecef";
-            quoteSiteSelect.title = "Site locked for your role";
-            
-            // Trigger change event for any dependent dropdowns
-            quoteSiteSelect.dispatchEvent(new Event("change"));
-          }
-        } else {
-          // Admin/Office/Manager: default to "All Sites" (no lock, no forced selection)
-          quoteSiteSelect.value = "";
-        }
-      }
+      applyQuoteSiteFilterRoleState_(quoteSiteSelect);
     }
 
   };

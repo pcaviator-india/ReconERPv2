@@ -70,9 +70,20 @@
           subCategories: (d.subCategories || []).map(function (s) { return { name: s.name, parent: catMap[s.category_id] || '' }; }),
           brands: (d.brands || []).map(function (b) { return b.name; }),
           suppliers: (d.suppliers || []).map(function (s) { return { name: s.name, email: s.email || '' }; }),
-          sites: (d.sites || []).map(function (s) { return { name: s.name, email: s.email || '', suffix: s.code || '' }; }),
-          currencies: (d.currencies || []).map(function (c) { return { name: c.name, symbol: c.symbol || '' }; }),
-          subAreas: (d.subAreas || []).map(function (s) { return { name: s.name, email: '', site: 'Workshop', suffix: '' }; })
+          sites: (d.sites || []).map(function (s) {
+            return {
+              name: s.name || '',
+              code: s.code || '',
+              suffix: s.suffix || '',
+              email: s.email || '',
+              address: s.address || '',
+              latitude: s.latitude != null ? s.latitude : '',
+              longitude: s.longitude != null ? s.longitude : '',
+              active: s.active != null ? s.active : 1
+            };
+          }),
+          currencies: (d.currencies || []).map(function (c) { return { name: c.name, code: c.code || '', symbol: c.symbol || '' }; }),
+          subAreas: (d.subAreas || []).map(function (s) { return { name: s.name, email: s.email || '', site: s.site || 'Workshop', suffix: s.suffix || '' }; })
         };
       });
     },
@@ -81,7 +92,7 @@
     getSiteData: function () {
       return apiGet('/reference/sites').then(function (res) {
         return (res.data || []).map(function (s) {
-          return { name: s.name, email: s.email || '', suffix: s.code || '' };
+          return { name: s.name, code: s.code || '', email: s.email || '', suffix: s.suffix || '' };
         });
       });
     },
@@ -94,7 +105,13 @@
 
     // Mega-fetch used by Admin tables + boot config flags
     getAdminData: function () {
-      var requests = Promise.all([apiGet('/reference/validation'), apiGet('/system/config'), apiGet('/users')]);
+      var requests = Promise.all([
+        apiGet('/reference/validation'),
+        apiGet('/system/config'),
+        apiGet('/users'),
+        legacyCall('getPeople', []).catch(function () { return []; }),
+        apiGet('/reference/currencies?includeInactive=1').catch(function () { return null; })
+      ]);
       var timeout = new Promise(function (_, reject) {
         setTimeout(function () { reject(new Error('Admin data request timed out')); }, 15000);
       });
@@ -102,16 +119,39 @@
         var d = r[0].data || {};
         var cfg = r[1].data || {};
         var users = r[2].data || [];
+        var people = Array.isArray(r[3]) ? r[3] : [];
+        var rawCurrencies = (r[4] && Array.isArray(r[4].data)) ? r[4].data : (d.currencies || []);
         var catMap = {};
         (d.categories || []).forEach(function (c) { catMap[c.id] = c.name; });
         return {
-          sites: (d.sites || []).map(function (s) { return { name: s.name, suffix: s.code || '' }; }),
+          sites: (d.sites || []).map(function (s) {
+            return {
+              name: s.name || '',
+              code: s.code || '',
+              suffix: s.suffix || '',
+              email: s.email || '',
+              address: s.address || '',
+              latitude: s.latitude != null ? s.latitude : '',
+              longitude: s.longitude != null ? s.longitude : '',
+              active: s.active != null ? s.active : 1
+            };
+          }),
           categories: (d.categories || []).map(function (c) { return { name: c.name, email: c.email || '' }; }),
           subCats: (d.subCategories || []).map(function (s) { return { parent: catMap[s.category_id] || '', name: s.name }; }),
           brands: (d.brands || []).map(function (b) { return { name: b.name }; }),
           suppliers: (d.suppliers || []).map(function (s) { return { name: s.name, email: s.email || '' }; }),
+          subAreas: (d.subAreas || []).map(function (s) { return { name: s.name, email: s.email || '', site: s.site || 'Workshop', suffix: s.suffix || '', active: s.active != null ? s.active : 1 }; }),
+          currencies: rawCurrencies.map(function (c) {
+            return {
+              id: c.id,
+              name: c.name || '',
+              code: c.code || '',
+              symbol: c.symbol || '',
+              active: c.active != null ? c.active : 1
+            };
+          }),
           users: users,
-          people: [], // TODO: people table
+          people: people,
           quoPdfEnabled: flag(cfg.quoPdfEnabled, false),
           quoEmailEnabled: flag(cfg.quoEmailEnabled, false),
           reqPdfEnabled: flag(cfg.reqPdfEnabled, false),
@@ -422,10 +462,17 @@
   // Server responds with the raw GAS-style return value, or
   // {__legacy:true} when the function has no implementation yet.
   function legacyCall(fnName, args) {
+    var api = window.RECON_API;
     var headers = { 'Content-Type': 'application/json' };
-    var token = (window.RECON_API && RECON_API.getToken && RECON_API.getToken()) ||
+    var token = (api && api.getToken && api.getToken()) ||
       (sessionStorage.getItem((location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? 'recon_auth_token_local' : 'recon_auth_token') ||
         localStorage.getItem((location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? 'recon_auth_token_local' : 'recon_auth_token'));
+
+    if (token && fnName !== 'verifyUserLogin' && api && typeof api.isTokenExpired === 'function' && api.isTokenExpired(token)) {
+      api.handleAuthExpired('Token expired');
+      return Promise.reject(new Error('Token expired'));
+    }
+
     if (token) headers['Authorization'] = 'Bearer ' + token;
 
     return fetch(apiBase() + '/legacy/' + fnName, {
@@ -434,7 +481,19 @@
       body: JSON.stringify({ args: args || [] })
     }).then(function (r) {
       return r.json().catch(function () { return null; }).then(function (j) {
-        if (!r.ok) throw new Error((j && j.message) || ('HTTP ' + r.status + ' on ' + fnName));
+        if (!r.ok) {
+          var isAuthErr = (api && typeof api._isAuthError === 'function')
+            ? api._isAuthError(r.status, j)
+            : (r.status === 401 || (r.status === 403 && j && /invalid or expired token|token expired|access token required/i.test(String(j.message || ''))));
+          if (fnName !== 'verifyUserLogin' && isAuthErr) {
+            if (api && typeof api.handleAuthExpired === 'function') {
+              api.handleAuthExpired((j && j.message) || 'Token expired');
+            } else {
+              window.dispatchEvent(new CustomEvent('recon-auth-expired'));
+            }
+          }
+          throw new Error((j && j.message) || ('HTTP ' + r.status + ' on ' + fnName));
+        }
         if (j && j.__legacy) {
           console.warn('[gas-shim] unimplemented server function (returning null): ' + fnName);
           return null;

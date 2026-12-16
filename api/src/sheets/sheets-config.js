@@ -355,6 +355,14 @@ const SHEETS = Object.freeze({
           { index: 16, header: 'Email', dbField: 'email' },
         ],
       },
+      sub_areas: {
+        headerStart: 21,
+        columns: [
+          { index: 21, header: 'SubArea', dbField: 'name' },
+          { index: 22, header: 'Emails SubArea', dbField: 'email' },
+          { index: 23, header: 'Suffix', dbField: 'suffix' },
+        ],
+      },
     },
   },
 
@@ -404,6 +412,20 @@ const SHEETS = Object.freeze({
       { index: 0, header: 'Bundle ID', dbField: 'bundle_id' },
       { index: 1, header: 'Geo Code', dbField: 'geo_code' },
       { index: 2, header: 'Qty', dbField: 'qty', parse: v => Number(v) || 0 },
+    ],
+  },
+
+  labels: {
+    gasSheet: 'Labels',
+    dbTable: 'labels',
+    naturalKey: ['id'],
+    columns: [
+      { index: 0, header: 'TemplateID', dbField: 'id', parse: v => String(v) },
+      { index: 1, header: 'TemplateName', dbField: 'name' },
+      { index: 2, header: 'ElementsJSON', dbField: 'template_data' },
+      { index: 3, header: 'UpdatedAt', dbField: 'updated_at' },
+      { index: 4, header: 'CanvasWidth', dbField: 'canvas_width', parse: v => Number(v) || null },
+      { index: 5, header: 'CanvasHeight', dbField: 'canvas_height', parse: v => Number(v) || null },
     ],
   },
 });

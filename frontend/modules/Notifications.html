@@ -1,0 +1,76 @@
+<div class="container-fluid py-3">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h4 data-i18n="notif_title">In-App Notifications</h4>
+    <div>
+      <button class="btn btn-outline-danger" onclick="NotificationsModule.markAllRead()" title="Mark all as read">
+        <i class="bi bi-check-all"></i> Mark All Read
+      </button>
+      <button class="btn btn-outline-secondary" onclick="NotificationsModule.load()" title="Refresh">
+        <i class="bi bi-arrow-clockwise"></i> Refresh
+      </button>
+    </div>
+  </div>
+
+  <!-- Unread count badge -->
+  <div class="alert alert-info mb-3 d-none" id="notifUnreadAlert">
+    <strong data-i18n="notif_unread">You have <span id="notifUnreadCount">0</span> unread notification(s).</strong>
+  </div>
+
+  <!-- Filter / grouping controls -->
+  <div class="card bg-light mb-3">
+    <div class="card-body py-2">
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <button id="notifFilterBtn" class="btn btn-outline-secondary btn-sm" onclick="NotificationsModule.openFilterPicker()">
+          <i class="bi bi-funnel me-1"></i><span data-i18n="notif_filter_btn">Filter by Req/Quote</span>
+        </button>
+        <button id="notifClearFilter" class="btn btn-outline-danger btn-sm d-none" onclick="NotificationsModule.clearFilter()">
+          <i class="bi bi-x-circle me-1"></i><span data-i18n="notif_clear_filter">Clear</span>
+        </button>
+        <button id="notifGroupBtn" class="btn btn-outline-secondary btn-sm" onclick="NotificationsModule.toggleGrouping()">
+          <i class="bi bi-layout-sidebar me-1"></i><span id="notifGroupLabel" data-i18n="notif_group_off">Grouping: OFF</span>
+        </button>
+        <button class="btn btn-outline-primary btn-sm" data-bs-toggle="collapse" data-bs-target="#notifSubscriptionsCollapse" aria-expanded="false" aria-controls="notifSubscriptionsCollapse">
+          <i class="bi bi-check-square me-1"></i><span data-i18n="notif_subscriptions_btn">Manage Subscriptions</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notifications List -->
+  <div class="card shadow-sm" id="notifListCard">
+    <div class="card-body p-0">
+      <div class="list-group list-group-flush" id="notifList">
+        <!-- Populated by JS -->
+        <div class="text-center p-4 text-muted" id="notifEmpty">
+          <i class="bi bi-bell-slash display-4 mb-2"></i><br>
+          <span data-i18n="notif_empty">No notifications</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Filter picker (populated by JS from subscriptions) -->
+  <div id="notifFilterPicker" class="card border-secondary mb-3 d-none">
+    <div class="card-header bg-secondary text-white">
+      <span data-i18n="notif_filter_title">Filter notifications by</span>
+      <button class="btn btn-close btn-sm float-end" onclick="NotificationsModule.closeFilterPicker()"></button>
+    </div>
+    <div class="card-body" id="notifFilterPickerBody">
+      <!-- filter chips injected here -->
+    </div>
+  </div>
+
+  <!-- Subscriptions panel -->
+  <div class="collapse" id="notifSubscriptionsCollapse">
+    <div class="card border-primary mb-3">
+      <div class="card-header bg-primary text-white py-2">
+        <h6 class="mb-0"><i class="bi bi-check-square me-1"></i><span data-i18n="notif_subscriptions_title">Manage Subscriptions</span></h6>
+        <small class="opacity-75" data-i18n="notif_subscriptions_help">Toggle which requisitions/quotes send you notifications.</small>
+      </div>
+      <div class="card-body" id="notifSubscriptionsList">
+        <!-- injected by JS -->
+      </div>
+    </div>
+  </div>
+
+</div>

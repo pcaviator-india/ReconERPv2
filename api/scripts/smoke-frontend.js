@@ -2,6 +2,7 @@
 const { execSync, spawn } = require('child_process');
 const path = require('path');
 const http = require('http');
+const jwt = require('jsonwebtoken');
 
 const PORT = 3999;
 const BASE = `http://localhost:${PORT}`;
@@ -69,6 +70,45 @@ async function main() {
     check('POST /auth/login', login.status === 200 && login.json && login.json.status === 'success', `status=${login.status}`);
     const token = login.json && login.json.data && login.json.data.token;
 
+    const noProductEditToken = jwt.sign(
+      { userId: 'permission-smoke-test', role: 'permission-smoke-test' },
+      'test-secret'
+    );
+    const deniedProductImport = await req(
+      'POST',
+      '/api/v1/sheets/paste-import',
+      { sheet: 'master', text: 'test' },
+      noProductEditToken
+    );
+    check('master product import requires products edit permission', deniedProductImport.status === 403, `status=${deniedProductImport.status}`);
+
+    const deniedFullImport = await req('POST', '/api/v1/sheets/import', {}, noProductEditToken);
+    check('full sheets import requires products edit permission', deniedFullImport.status === 403, `status=${deniedFullImport.status}`);
+
+    const deniedMasterSync = await req(
+      'POST',
+      '/api/v1/sheets/sync-remote-tab',
+      { sheetKey: 'master' },
+      noProductEditToken
+    );
+    check('master remote sync requires products edit permission', deniedMasterSync.status === 403, `status=${deniedMasterSync.status}`);
+
+    const adminProductImport = await req(
+      'POST',
+      '/api/v1/sheets/paste-import',
+      { sheet: 'master', text: '' },
+      jwt.sign({ userId: 'permission-smoke-admin', role: 'admin' }, 'test-secret')
+    );
+    check('admin can reach master product import', adminProductImport.status === 400, `status=${adminProductImport.status}`);
+
+    const unrelatedSheetImport = await req(
+      'POST',
+      '/api/v1/sheets/paste-import',
+      { sheet: 'other-sheet', text: '' },
+      noProductEditToken
+    );
+    check('other paste imports retain existing permission behavior', unrelatedSheetImport.status === 400, `status=${unrelatedSheetImport.status}`);
+
     // System config now carries the feature flags
     const cfg = await req('GET', '/api/v1/system/config', null, token);
     const d = cfg.json && cfg.json.data || {};
@@ -92,9 +132,9 @@ async function main() {
     const bun = await req('POST', '/api/v1/legacy/getBundles', { args: [] }, token);
     check('POST /legacy/getBundles → array', bun.status === 200 && Array.isArray(bun.json), bun.body.slice(0, 60));
 
-    // Legacy endpoint — unimplemented marker (needs an external integration)
+    // Legacy endpoint — quote persistence should work without an email provider.
     const mail = await req('POST', '/api/v1/legacy/sendFinalRFQ', { args: [] }, token);
-    check('POST /legacy/sendFinalRFQ → __legacy marker', mail.status === 200 && mail.json && mail.json.__legacy === true, mail.body.slice(0, 60));
+    check('POST /legacy/sendFinalRFQ → saved quote', mail.status === 200 && mail.json && mail.json.success === true && mail.json.emailSent === false, mail.body.slice(0, 80));
 
     // GAS-shaped movement rows
     const mov = await req('POST', '/api/v1/legacy/getAllDailyMovements', { args: [] }, token);

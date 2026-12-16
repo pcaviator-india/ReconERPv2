@@ -31,16 +31,20 @@ function handleInvoiceUpload(input) {
     document.getElementById("extractStatus").innerHTML =
       "Extracting PDF text...";
 
-    google.script.run
-      .withSuccessHandler(function(res){
+    (async function () {
+      try {
+        document.getElementById("extractStatus").innerHTML =
+          "Extracting PDF text...";
+
+        const res = await RECON_API.extractInvoicePDFText({
+          fileName: file.name,
+          base64: base64
+        });
 
         if (!res.success) {
-
           alert(res.message || "Extraction failed");
-
           document.getElementById("extractStatus").innerHTML =
             "";
-
           return;
         }
 
@@ -53,22 +57,13 @@ function handleInvoiceUpload(input) {
 
         document.getElementById("extractStatus").innerHTML =
           "PDF text extracted";
-
-      })
-      .withFailureHandler(function(err){
-
+      } catch (err) {
         console.error(err);
-
         alert("PDF extraction failed");
-
         document.getElementById("extractStatus").innerHTML =
           "";
-
-      })
-      .extractInvoicePDFText({
-        fileName: file.name,
-        base64: base64
-      });
+      }
+    })();
 
   };
 
@@ -611,12 +606,14 @@ function confirmInvoiceImport() {
 
   };
 
-  google.script.run
-    .withSuccessHandler(res => {
-
-      alert(res.message);
-
-    })
-    .saveImportedInvoice(payload);
+    (async function () {
+      try {
+        const res = await RECON_API.saveImportedInvoice(payload);
+        alert(res.message);
+      } catch (err) {
+        console.error(err);
+        alert("Import failed: " + err.message);
+      }
+    })();;
 
 }
