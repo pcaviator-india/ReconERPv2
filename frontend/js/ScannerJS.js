@@ -331,7 +331,9 @@ function refreshDashboardTable() {
         return;
       }
 
-      // 1. Get current site from window.currentUser or localStorage fallback
+      // 1. Get current user info for role-based site lock
+      const userRole = window.currentUser ? String(window.currentUser.role || '').trim().toLowerCase() : '';
+      const isRestrictedUser = userRole === 'user';
       let userSite = window.currentUser ? window.currentUser.site : null;
       if (!userSite) {
         try {
@@ -342,7 +344,7 @@ function refreshDashboardTable() {
         }
       }
 
-      // 2. Build combined filter: UI filters take precedence, then user site, then all
+      // 2. Build combined filter: UI filters take precedence, then role-based lock, then all
       let filteredHistory = data.history;
 
       // 2a. Date range filter (from/to — inclusive on both ends, whole-day)
@@ -365,13 +367,14 @@ function refreshDashboardTable() {
           const rowLocation = String(row[4] || '').trim().toLowerCase();
           return rowLocation === siteFilter;
         });
-      } else if (userSite) {
-        // 2c. Fallback: filter by user's assigned site when no UI site filter is active
+      } else if (isRestrictedUser && userSite) {
+        // 2c. USER role: locked to their assigned site when no UI site filter is active
         filteredHistory = filteredHistory.filter(row => {
           const rowLocation = String(row[4] || '').trim().toLowerCase();
           return rowLocation === String(userSite).trim().toLowerCase();
         });
       }
+      // admin / manager / office with no UI filter → show all sites
 
       // Store filtered results for pagination
       scannerFilteredHistory = filteredHistory;
@@ -953,6 +956,19 @@ function refreshDashboardTable() {
       })(); 
         }
       });
+    },
+    applyFilters: function() {
+      refreshDashboardTable();
+    },
+    clearFilters: function() {
+      const siteEl = document.getElementById('scannerFilterSite');
+      const fromEl = document.getElementById('scannerFilterFrom');
+      const toEl = document.getElementById('scannerFilterTo');
+      if (siteEl) siteEl.value = 'all';
+      if (fromEl) fromEl.value = '';
+      if (toEl) toEl.value = '';
+      showFilterNotice('all', '', '');
+      refreshDashboardTable();
     },
     exportData: function(countId, format) {
       Swal.fire({ title: t('scanner_preparing_data'), allowOutsideClick: false, didOpen: () => { Swal.showLoading(); } });
