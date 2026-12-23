@@ -1012,24 +1012,26 @@ function refreshDashboardTable() {
           XLSX.writeFile(wb, `${countId}.xlsx`);
         }
 
-        // 4. PDF DOWNLOAD (Fixing the Uncaught Error)
+        // 4. PDF DOWNLOAD (jsPDF + AutoTable)
         else if (format === 'pdf') {
           try {
-            // Use window namespaces to ensure visibility in GAS iframe
-            const jsPDF = window.jspdf?.jsPDF;
-            const hasAutoTable = typeof window.autoTable === 'function' || !!window.jspdf?.autoTable;
-
-            if (!jsPDF || !hasAutoTable) {
-              Swal.fire({
-                icon: 'error',
-                title: t('scanner_pdf_error'),
-                text: t('scanner_pdf_missing_libs'),
-                confirmButtonText: 'OK'
-              });
-              return;
+            // Resolve jsPDF constructor (UMD exposes window.jspdf.jsPDF or window.jsPDF)
+            const jsPdfCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+            if (!jsPdfCtor) {
+              throw new Error(t('scanner_pdf_missing_libs'));
             }
 
-            const doc = new jsPDF();
+            const doc = new jsPdfCtor();
+
+            // Resolve autoTable: instance method first, then global plugin
+            const runAutoTable = typeof doc.autoTable === 'function'
+              ? (opts) => doc.autoTable(opts)
+              : (typeof window.autoTable === 'function'
+                ? (opts) => window.autoTable(doc, opts)
+                : null);
+            if (!runAutoTable) {
+              throw new Error(t('scanner_pdf_missing_libs'));
+            }
 
             // Look up the count date/time from the filtered history
             const countRow = scannerFilteredHistory.find(r => r[0] === countId);
@@ -1047,7 +1049,7 @@ function refreshDashboardTable() {
               doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 27);
             }
 
-            doc.autoTable({
+            runAutoTable({
               head: [headers],
               body: rows,
               startY: 35,
