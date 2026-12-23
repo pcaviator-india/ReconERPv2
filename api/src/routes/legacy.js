@@ -575,7 +575,10 @@ async function buildPoReminderMail_(db, payload, authenticatedUser, r2, draftOnl
     addQuoteRows(matched);
   }
 
-  if (reqOrderId && (reqSupplier || !quoteRowsById.size)) {
+  // Only fall back to orderId/supplier lookup when no exact quote rows matched by id/quote_no.
+  // Otherwise a second quote for the same supplier & requisition (e.g. in "Sent" status)
+  // can get merged in and falsely block an "Approved" PO reminder.
+  if (reqOrderId && !quoteRowsById.size) {
     const orderRows = await queryAll(db, `
       SELECT q.*, r.requisition_no, r.site AS req_site, r.sub_area, r.sub_area_no,
              r.requested_by, r.emails AS req_emails,
