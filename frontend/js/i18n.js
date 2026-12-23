@@ -1747,6 +1747,14 @@ const translations = {
      scanner_select_location: "Seleccione ubicación",
     scanner_loading_locations: "Cargando ubicaciones...",
     scanner_select_location_required: "Por favor seleccione una ubicación",
+    scanner_filter_by_site: "Filtrar por sitio:",
+    scanner_filter_date_from: "Desde",
+    scanner_filter_date_to: "Hasta",
+    scanner_filter_apply: "Aplicar",
+    scanner_filter_all_sites: "Todos los sitios",
+    scanner_page_info: "Página",
+    scanner_of: "de",
+    scanner_of_total: "de",
 
     // Requirement Draft System
     btn_save_draft: "Guardar Borrador",
