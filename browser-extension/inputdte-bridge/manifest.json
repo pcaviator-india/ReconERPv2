@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "RECON ERP - InputDTE Guía Bridge",
+  "version": "1.0.0",
+  "description": "Bridges RECON ERP Create Guía de Despacho to InputSoft InputDTE (with 60-line batching and pause/resume).",
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*.workers.dev/*",
+    "https://*.pages.dev/*",
+    "https://apps.inputsoft.cl/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.workers.dev/*",
+        "https://*.pages.dev/*"
+      ],
+      "js": [
+        "erp-bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://apps.inputsoft.cl/*"
+      ],
+      "js": [
+        "inputdte-filler.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "RECON InputDTE Bridge",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "options.html",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

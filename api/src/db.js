@@ -202,6 +202,21 @@ function applyMigrations(sqlite) {
 
   // Ensure site coordinates and addresses are populated
   seedSiteCoordinates(sqlite);
+
+  // Backfill sites.suffix from code / site_id when suffix is blank
+  try {
+    const sitesTable = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sites'").get();
+    if (sitesTable) {
+      sqlite.exec(`
+        UPDATE sites
+        SET suffix = COALESCE(NULLIF(TRIM(code), ''), NULLIF(TRIM(site_id), ''))
+        WHERE (suffix IS NULL OR TRIM(suffix) = '')
+          AND (NULLIF(TRIM(code), '') IS NOT NULL OR NULLIF(TRIM(site_id), '') IS NOT NULL)
+      `);
+    }
+  } catch (err) {
+    console.error('[db] sites.suffix backfill failed:', err.message);
+  }
 }
 
 const SITE_GEO_DATA = [

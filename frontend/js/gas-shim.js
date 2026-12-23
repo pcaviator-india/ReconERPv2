@@ -74,7 +74,7 @@
             return {
               name: s.name || '',
               code: s.code || '',
-              suffix: s.suffix || '',
+              suffix: s.suffix || s.code || s.site_id || '',
               email: s.email || '',
               address: s.address || '',
               latitude: s.latitude != null ? s.latitude : '',
@@ -92,7 +92,7 @@
     getSiteData: function () {
       return apiGet('/reference/sites').then(function (res) {
         return (res.data || []).map(function (s) {
-          return { name: s.name, code: s.code || '', email: s.email || '', suffix: s.suffix || '' };
+          return { name: s.name, code: s.code || '', email: s.email || '', suffix: s.suffix || s.code || s.site_id || '' };
         });
       });
     },
@@ -128,7 +128,7 @@
             return {
               name: s.name || '',
               code: s.code || '',
-              suffix: s.suffix || '',
+              suffix: s.suffix || s.code || s.site_id || '',
               email: s.email || '',
               address: s.address || '',
               latitude: s.latitude != null ? s.latitude : '',

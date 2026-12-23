@@ -1413,8 +1413,9 @@ window.updateCartUI = function() {
   const btnDrafts = document.getElementById('btnDrafts');
   const currentCart = window.cart || [];
   
-  if (btn) btn.disabled = (currentCart.length === 0);
-  if (btnDraft) btnDraft.disabled = (currentCart.length === 0);
+  const draftAccess = typeof getReqDraftAccess_ === 'function' ? getReqDraftAccess_() : { canEdit: true };
+  if (btn) btn.disabled = (currentCart.length === 0 || !draftAccess.canEdit);
+  if (btnDraft) btnDraft.disabled = (currentCart.length === 0 || !draftAccess.canEdit);
   if (btnDrafts) btnDrafts.disabled = false; // Will be updated by updateDraftCount
   if (!body) return;
 
@@ -1506,12 +1507,55 @@ function invalidateReqDraftCache() {
   reqDraftCache.version++;
 }
 
-function fetchReqDrafts() {
+function getReqDraftAccess_() {
   let user = window.currentUser;
   if (!user) {
     try { user = JSON.parse(localStorage.getItem('recon_user_secure') || 'null'); } catch (e) { user = null; }
   }
-  const userKey = String(user && (user.user_id || user.id || user.email) || 'anonymous');
+  const role = String((user && user.role) || '').trim().toLowerCase();
+  const userSite = String((user && user.site) || '').trim();
+  const isAdminOrGm = role === 'admin' || role === 'administrator' || role.includes('admin') || role === 'gm';
+  if (isAdminOrGm) {
+    return { canView: true, canEdit: true, allSites: true, userSite: userSite, role: role, user: user };
+  }
+  const perms = (user && user.permissions) || window.userPerms || {};
+  const perm = perms && perms.req_create;
+  if (perm) {
+    return {
+      canView: Boolean(perm.can_view),
+      canEdit: Boolean(perm.can_edit),
+      allSites: String(perm.site_scope || '').toLowerCase() === 'all',
+      userSite: userSite,
+      role: role,
+      user: user
+    };
+  }
+  if (role === 'driver') {
+    return { canView: false, canEdit: false, allSites: false, userSite: userSite, role: role, user: user };
+  }
+  const elevated = role === 'manager' || role === 'office';
+  return { canView: true, canEdit: true, allSites: elevated, userSite: userSite, role: role, user: user };
+}
+
+function isDraftAllowedForAccess_(draft, access) {
+  if (!access || !access.canView) return false;
+  if (access.allSites) return true;
+  const userSite = String(access.userSite || '').trim().toLowerCase();
+  if (!userSite) return false;
+  return String((draft && draft.site) || '').trim().toLowerCase() === userSite;
+}
+
+function fetchReqDrafts() {
+  const access = getReqDraftAccess_();
+  if (!access.canView) return Promise.resolve([]);
+
+  const user = access.user;
+  const userKey = [
+    String(user && (user.user_id || user.id || user.email) || 'anonymous'),
+    access.role || '',
+    access.userSite || '',
+    access.allSites ? 'all' : 'assigned'
+  ].join('|');
   if (reqDraftCache.userKey !== userKey) {
     reqDraftCache.userKey = userKey;
     invalidateReqDraftCache();
@@ -1525,7 +1569,8 @@ function fetchReqDrafts() {
   reqDraftCache.pending = new Promise(function(resolve, reject) {
     google.script.run
       .withSuccessHandler(function(drafts) {
-        const result = Array.isArray(drafts) ? drafts : [];
+        const raw = Array.isArray(drafts) ? drafts : [];
+        const result = raw.filter(function(d) { return isDraftAllowedForAccess_(d, access); });
         if (cacheVersion === reqDraftCache.version) {
           reqDraftCache.drafts = result;
           reqDraftCache.expiresAt = Date.now() + 15000;
@@ -1543,8 +1588,12 @@ function fetchReqDrafts() {
 }
 
 window.saveAsDraft = function() {
+  const access = getReqDraftAccess_();
+  if (!access.canEdit) {
+    return Swal.fire(getI18nText('msg_error'), 'Permission denied: you do not have permission to save drafts.', 'error');
+  }
   const currentCart = window.cart || [];
-  const user = window.currentUser || JSON.parse(localStorage.getItem('recon_user_secure'));
+  const user = access.user;
   const siteSelect = document.getElementById('siteSelect');
   const btn = document.getElementById('btnSaveDraft');
 
@@ -1650,6 +1699,11 @@ window.updateDraftCount = function() {
 
 
 window.openDraftsModal = function() {
+  const access = getReqDraftAccess_();
+  if (!access.canView) {
+    Swal.fire(getI18nText('msg_error'), 'Permission denied: you do not have permission to view drafts.', 'error');
+    return;
+  }
   fetchReqDrafts()
     .then(function(drafts) {
       if (!drafts || drafts.length === 0) {
@@ -1681,6 +1735,7 @@ window.openDraftsModal = function() {
         const itemCount = draft.items ? draft.items.length : 0;
         const subAreaDetails = [draft.subArea, draft.subAreaNo ? '#' + draft.subAreaNo : '']
           .filter(Boolean).join(' ');
+        const canDeleteThisDraft = access.canEdit && isDraftAllowedForAccess_(draft, access);
         return `
           <div class="list-group-item d-flex justify-content-between align-items-center draft-list-item"
                data-index="${index}">
@@ -1694,9 +1749,11 @@ window.openDraftsModal = function() {
               <button class="btn btn-sm btn-outline-primary" data-draft-action="load" data-draft-index="${index}">
                 <i class="bi bi-pencil"></i> ${getI18nText('draft_load')}
               </button>
-              <button class="btn btn-sm btn-outline-danger" data-draft-action="delete" data-draft-index="${index}">
-                <i class="bi bi-trash"></i>
-              </button>
+              ${canDeleteThisDraft ? `
+                <button class="btn btn-sm btn-outline-danger" data-draft-action="delete" data-draft-index="${index}">
+                  <i class="bi bi-trash"></i>
+                </button>
+              ` : ''}
             </div>
           </div>
         `;
@@ -1844,6 +1901,11 @@ window.loadDraft = function(draftId) {
 
 
 window.deleteDraft = function(draftId) {
+  const access = getReqDraftAccess_();
+  if (!access.canEdit) {
+    Swal.fire(getI18nText('msg_error'), 'Permission denied: you do not have permission to delete drafts.', 'error');
+    return;
+  }
   Swal.fire({
     title: getI18nText('draft_delete_confirm'),
     text: getI18nText('draft_delete_warning'),
@@ -1855,13 +1917,16 @@ window.deleteDraft = function(draftId) {
     if (result.isConfirmed) {
       google.script.run
         .withSuccessHandler(function(res) {
-          if (res.success) {
+          if (res && res.success) {
             invalidateReqDraftCache();
             Swal.fire(getI18nText('msg_success'), getI18nText('draft_deleted'), 'success');
             window.updateDraftCount();
           } else {
-            Swal.fire(getI18nText('msg_error'), res.message, 'error');
+            Swal.fire(getI18nText('msg_error'), (res && res.message) || 'Could not delete draft.', 'error');
           }
+        })
+        .withFailureHandler(function(err) {
+          Swal.fire(getI18nText('msg_error'), String(err && err.message ? err.message : err), 'error');
         })
         .deleteDraftRows(draftId);
     }
@@ -2667,10 +2732,13 @@ function resetButton(btn) {
 
   if (!siteSelect || !user || !user.role) return;
 
+  const access = typeof getReqDraftAccess_ === 'function' ? getReqDraftAccess_() : null;
   const roleLower = user.role.toLowerCase();
-  
-  // RESTORED / UPDATED: Added complete exemption criteria for managers, admins, and office staff
-  if (roleLower === 'admin' || roleLower === 'office' || roleLower === 'manager') {
+  const hasAllSiteScope = access
+    ? access.allSites
+    : (roleLower === 'admin' || roleLower === 'gm' || roleLower === 'office' || roleLower === 'manager');
+
+  if (hasAllSiteScope) {
     // Bind site selection changes to trigger fresh live stock data updates for privileged routing profiles
     siteSelect.addEventListener('change', () => {
       if (typeof window.refreshLiveStock === 'function') window.refreshLiveStock();

@@ -58,7 +58,11 @@ router.get('/', authenticateToken, async (req, res) => {
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
     const stmt = await db.prepare(`
-      SELECT q.*, r.requisition_no, r.site as req_site, s.name as supplier_name, u.name as created_by_name,
+      SELECT q.*, r.requisition_no, r.site as req_site, r.pdf_url as req_pdf_url,
+             r.created_at as req_created_at, r.updated_at as req_updated_at,
+             r.requested_by as req_requested_by, r.last_modified_by as req_last_modified_by,
+             r.last_modified_date as req_last_modified_date, r.mod_count as req_mod_count,
+             s.name as supplier_name, u.name as created_by_name,
              COALESCE((
                SELECT json_group_array(json_object(
                  'id', qi.id,

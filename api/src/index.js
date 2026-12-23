@@ -26,6 +26,7 @@ const notificationRoutes = require('./routes/notifications');
 const chatRoutes = require('./routes/chat');
 const purchaseOrderRoutes = require('./routes/purchase-orders');
 const purchaseLimitRoutes = require('./routes/purchase-limits');
+const guiaDespachoRoutes = require('./routes/guia-despacho');
 const fuelRoutes = require('./routes/fuel');
 const vehicleRoutes = require('./routes/vehicles');
 const voyageRoutes = require('./routes/voyages');
@@ -169,6 +170,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/chat', chatRoutes);
 app.use('/api/v1/purchase-orders', purchaseOrderRoutes);
 app.use('/api/v1/limits', purchaseLimitRoutes);
+app.use('/api/v1/guia-despacho', guiaDespachoRoutes);
 
 // Serve the frontend statically for local dev
 if (!isWorker && typeof express.static === 'function') {

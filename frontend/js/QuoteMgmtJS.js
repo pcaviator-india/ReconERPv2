@@ -1553,6 +1553,20 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
             createdBy: q.created_by || '',
             createdDate: q.created_at || '',
             createdByName: q.created_by_name || '',
+            reqPdfUrls: q.req_pdf_url
+              ? [{
+                  ref: q.requisition_no || '',
+                  url: (window.RECON_API && typeof window.RECON_API.resolveFileUrl === 'function')
+                    ? window.RECON_API.resolveFileUrl(q.req_pdf_url)
+                    : q.req_pdf_url
+                }]
+              : [],
+            reqDate: q.req_created_at ? quoteReqDateFromIso(q.req_created_at) : '',
+            reqDateIso: q.req_created_at || '',
+            reqLastModified: q.req_last_modified_date || q.req_updated_at || '',
+            reqLastModifiedIso: q.req_updated_at || q.req_last_modified_date || '',
+            reqLastModifiedBy: q.req_last_modified_by || '',
+            reqModCount: Number(q.req_mod_count) || 0,
             reqItemNotes: [],
             reqSupplierNotes: [],
             total: q.total || 0,
@@ -1859,8 +1873,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     });
 
     const pdfHtml = pdfs.map(function (p) {
-      const tip = i18n('btn_open_req_pdf', 'Open requirement PDF') + (p.ref ? " â€” " + p.ref : "");
-      return `<a href="${attr_(p.url)}" target="_blank" class="text-danger" title="${attr_(tip)}" onclick="event.stopPropagation()"><i class="bi bi-file-pdf-fill" style="font-size:1.05rem;"></i></a>`;
+      const resolved = (window.RECON_API && typeof window.RECON_API.resolveFileUrl === "function")
+        ? window.RECON_API.resolveFileUrl(p.url)
+        : p.url;
+      const tip = i18n('btn_open_req_pdf', 'Open requirement PDF') + (p.ref ? " - " + p.ref : "");
+      return `<a href="${attr_(resolved)}" target="_blank" rel="noopener" class="text-danger" title="${attr_(tip)}" onclick="event.stopPropagation(); return window.RECON_API ? window.RECON_API.openFileInNewTab(this.href) : true;"><i class="bi bi-file-pdf-fill" style="font-size:1.05rem;"></i></a>`;
     }).join("");
 
     const shownDate = dateStr || (dateIso ? quoteReqDateFromIso(dateIso) : "");
@@ -2155,6 +2172,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         const reqSavingBadge = reqSaving
           ? `<span class="badge bg-info text-dark"><span class="spinner-border spinner-border-sm me-1" style="width:.65rem;height:.65rem;vertical-align:middle;" role="status"></span>${i18n("lbl_saving_badge", "Savingâ€¦")}</span>`
           : "";
+        const exportReqPdfBtnHtml = `<button type="button" class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation(); window.exportQuoteReqPdf('${attr_(oid)}')" title="${attr_(i18n('btn_export_req_pdf', 'Export Requirement PDF'))}"><i class="bi bi-file-earmark-pdf"></i></button>`;
         const addQuoteBtnHtml = reqSaving
           ? `<button type="button" class="btn btn-sm btn-outline-primary" disabled title="${reqLockTitle}"><i class="bi bi-plus-lg"></i></button>`
           : `<button type="button" class="btn btn-sm btn-outline-primary" onclick="event.stopPropagation(); window.openAddQuoteToReq('${attr_(oid)}')" title="${attr_(i18n('btn_add_quote', 'Add another quote to this requirement'))}"><i class="bi bi-plus-lg"></i></button>`;
@@ -2162,7 +2180,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           ? `<button type="button" class="btn btn-sm btn-outline-info" disabled title="${reqLockTitle}"><i class="bi bi-bar-chart-line"></i></button>`
           : `<button type="button" class="btn btn-sm btn-outline-info" onclick="event.stopPropagation(); window.openCompareQuotes('${attr_(oid)}')" title="${attr_(i18n('btn_compare_prices', 'Compare prices'))}"><i class="bi bi-bar-chart-line"></i></button>`;
 
-        return `<div class="quote-req-section mb-4"><div class="card border-start border-4 border-primary shadow-sm mb-3"><div class="card-body py-2 px-3"><div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><div class="d-flex align-items-center gap-2"><span class="fs-5 fw-bold text-primary">${i18n('lbl_req')} ${oid}</span>${reqMetaHtml}${reqSavingBadge}<span class="badge bg-secondary bg-opacity-75 text-dark">${groups.length} quotes</span><span class="badge bg-light text-dark border">Items: ${totalItems}</span>${(typeof window.isQuoteUserRole === "function" && window.isQuoteUserRole()) ? "" : `${addQuoteBtnHtml}${compareBtnHtml}`}</div><div class="small text-muted">${statusSummary}</div></div></div></div><div class="row g-3">${groups.map((q) => { orderedGroups.push(q); const h = renderSingleQuoteCard(q, flatIndex); flatIndex++; return h; }).join("")}</div></div>`;
+        return `<div class="quote-req-section mb-4"><div class="card border-start border-4 border-primary shadow-sm mb-3"><div class="card-body py-2 px-3"><div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><div class="d-flex align-items-center gap-2"><span class="fs-5 fw-bold text-primary">${i18n('lbl_req')} ${oid}</span>${reqMetaHtml}${reqSavingBadge}<span class="badge bg-secondary bg-opacity-75 text-dark">${groups.length} quotes</span><span class="badge bg-light text-dark border">Items: ${totalItems}</span>${exportReqPdfBtnHtml}${(typeof window.isQuoteUserRole === "function" && window.isQuoteUserRole()) ? "" : `${addQuoteBtnHtml}${compareBtnHtml}`}</div><div class="small text-muted">${statusSummary}</div></div></div></div><div class="row g-3">${groups.map((q) => { orderedGroups.push(q); const h = renderSingleQuoteCard(q, flatIndex); flatIndex++; return h; }).join("")}</div></div>`;
       })
       .join("");
     visibleQuoteGroups = orderedGroups;
@@ -2420,6 +2438,19 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     // stuck on screen forever.
     const _staleGuard = setTimeout(closeLoader, 25000);
 
+    const quoteIds = Array.from(new Set(
+      [quote.quoteId]
+        .concat(items.map((it) => it && (it.quoteId || it.quoteID || it['Quote ID'])))
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    ));
+    const quoteDbIds = Array.from(new Set(
+      [quote.quoteDbId]
+        .concat(items.map((it) => it && (it.quoteDbId || it.quote_id)))
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    ));
+
     google.script.run
       .withSuccessHandler(function (res) {
         clearTimeout(_staleGuard);
@@ -2447,8 +2478,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       })
       .getPoReminderDraft({
         quoteId: quote.quoteId || "",
+        quoteIds: quoteIds,
+        quoteDbIds: quoteDbIds,
         orderId: quote.orderId || "",
         supplier: supplierName,
+        category: quote.category || "",
         currentUserEmail: (window.currentUser && window.currentUser.email) || "",
         fallbackProvider: "",
       });
@@ -2458,7 +2492,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     // Guard: server already asserted Approved, but also mirror the no-doc
     // warning in the modal subtitle so the user sees it before editing.
     const sub = getI18nText("po_reminder_modal_subtitle")
-      .replace("{quote}", attr_(res.meta.quoteId || res.meta.orderId || ""))
+      .replace("{quote}", attr_((Array.isArray(res.meta.quoteIds) && res.meta.quoteIds.length > 1 ? res.meta.quoteIds.join(", ") : res.meta.quoteId) || res.meta.orderId || ""))
       .replace("{supplier}", attr_(res.meta.supplierName || ""))
       + (res.meta.hasDoc ? "" : " " + i18n("po_reminder_no_doc_warning"));
 
@@ -2526,11 +2560,38 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     _parts.push(
       '    <div class="mb-3">' +
       '      <label class="small fw-bold text-muted">' + getI18nText("po_reminder_additional_body_label") + ':</label>' +
-      '      <div class="btn-group btn-group-sm mb-1" role="toolbar" aria-label="Format body">' +
-      '        <button type="button" class="btn btn-outline-secondary" onclick="window.poReminderBodyCmd(this,\'bold\')"><b>B</b></button>' +
-      '        <button type="button" class="btn btn-outline-secondary" onclick="window.poReminderBodyCmd(this,\'italic\')"><i>I</i></button>' +
-      '        <button type="button" class="btn btn-outline-secondary" onclick="window.poReminderBodyCmd(this,\'underline\')"><u>U</u></button>' +
-      '        <button type="button" class="btn btn-outline-secondary" onclick="window.poReminderBodyCmd(this,\'insertUnorderedList\')">â€¢ List</button>' +
+      '      <div class="d-flex flex-wrap align-items-center gap-2 mb-1 p-1 border rounded bg-white" role="toolbar" aria-label="Format body">' +
+      '        <div class="btn-group btn-group-sm">' +
+      '          <button type="button" class="btn btn-outline-secondary" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'bold\')" title="Bold"><b>B</b></button>' +
+      '          <button type="button" class="btn btn-outline-secondary" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'italic\')" title="Italic"><i>I</i></button>' +
+      '          <button type="button" class="btn btn-outline-secondary" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'underline\')" title="Underline"><u>U</u></button>' +
+      '          <button type="button" class="btn btn-outline-secondary" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'insertUnorderedList\')" title="Bullet list">&bull; List</button>' +
+      '          <button type="button" class="btn btn-outline-secondary" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'insertOrderedList\')" title="Numbered list">1. List</button>' +
+      '        </div>' +
+      '        <div class="d-inline-flex align-items-center gap-1 border-start ps-2" title="' + attr_(i18n("po_fmt_highlight", "Highlight color")) + '">' +
+      '          <button type="button" id="poFmtHiliteBtn" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1" onmousedown="event.preventDefault()" onclick="window.poReminderApplyCurrentColor(this,\'hilite\')" title="' + attr_(i18n("po_fmt_highlight", "Highlight")) + '">' +
+      '            <i class="bi bi-highlighter"></i><span id="poFmtHiliteBar" style="display:inline-block;width:12px;height:4px;background:#fff59d;border:1px solid #adb5bd;"></span>' +
+      '          </button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:18px;height:18px;background:#fff59d;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'#fff59d\')" title="Yellow highlight"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:18px;height:18px;background:#c8e6c9;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'#c8e6c9\')" title="Green highlight"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:18px;height:18px;background:#b2ebf2;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'#b2ebf2\')" title="Blue highlight"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:18px;height:18px;background:#ffe0b2;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'#ffe0b2\')" title="Orange highlight"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:18px;height:18px;background:#f8bbd0;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'#f8bbd0\')" title="Pink highlight"></button>' +
+      '          <input type="color" id="poFmtHilitePicker" value="#fff59d" class="form-control form-control-color p-0 border" style="width:24px;height:22px;cursor:pointer;" onmousedown="window.poReminderSaveBodyRange(this)" oninput="window.poReminderBodyColor(this,\'hilite\',this.value)" onchange="window.poReminderBodyColor(this,\'hilite\',this.value)" title="' + attr_(i18n("po_fmt_custom_highlight", "Custom highlight color")) + '">' +
+      '          <button type="button" class="btn btn-sm btn-outline-secondary px-1 py-0" style="font-size:11px;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'hilite\',\'transparent\')" title="' + attr_(i18n("po_fmt_no_highlight", "Remove highlight")) + '"><i class="bi bi-x-circle"></i></button>' +
+      '        </div>' +
+      '        <div class="d-inline-flex align-items-center gap-1 border-start ps-2" title="' + attr_(i18n("po_fmt_text_color", "Text color")) + '">' +
+      '          <button type="button" id="poFmtForeBtn" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 fw-bold" onmousedown="event.preventDefault()" onclick="window.poReminderApplyCurrentColor(this,\'fore\')" title="' + attr_(i18n("po_fmt_text_color", "Text color")) + '">' +
+      '            <span>A</span><span id="poFmtForeBar" style="display:inline-block;width:12px;height:4px;background:#dc3545;border:1px solid #adb5bd;"></span>' +
+      '          </button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:16px;height:16px;border-radius:50%;background:#212529;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'fore\',\'#212529\')" title="Black"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:16px;height:16px;border-radius:50%;background:#dc3545;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'fore\',\'#dc3545\')" title="Red"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:16px;height:16px;border-radius:50%;background:#0d6efd;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'fore\',\'#0d6efd\')" title="Blue"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:16px;height:16px;border-radius:50%;background:#198754;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'fore\',\'#198754\')" title="Green"></button>' +
+      '          <button type="button" class="btn btn-sm p-0 border" style="width:16px;height:16px;border-radius:50%;background:#fd7e14;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyColor(this,\'fore\',\'#fd7e14\')" title="Orange"></button>' +
+      '          <input type="color" id="poFmtForePicker" value="#dc3545" class="form-control form-control-color p-0 border" style="width:24px;height:22px;cursor:pointer;" onmousedown="window.poReminderSaveBodyRange(this)" oninput="window.poReminderBodyColor(this,\'fore\',this.value)" onchange="window.poReminderBodyColor(this,\'fore\',this.value)" title="' + attr_(i18n("po_fmt_custom_text_color", "Custom text color")) + '">' +
+      '          <button type="button" class="btn btn-sm btn-outline-secondary px-1 py-0" style="font-size:11px;" onmousedown="event.preventDefault()" onclick="window.poReminderBodyCmd(this,\'removeFormat\')" title="' + attr_(i18n("po_fmt_clear", "Clear formatting")) + '"><i class="bi bi-eraser"></i></button>' +
+      '        </div>' +
       '      </div>' +
       '      <div class="edit-body-rich border rounded p-2 mb-1" contenteditable="true" ' +
       '        style="min-height:220px;background:#fff;font-size:13px;line-height:1.5;" data-po-body></div>' +
@@ -2546,10 +2607,6 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       '  </div>' +
       '</div>'
     );
-    _parts.push(
-      '<div class="alert alert-light border py-2 small mb-0">' +
-      '  <span class="fw-bold">' + getI18nText("po_reminder_attached") + '</span><br>'
-    );
     // Attachment status comes from the server preflight (getPoReminderDraft):
     // resolveMailAttachments_ silently drops an unresolvable Drive document at
     // dispatch time, so anything flagged !ok gets an explicit "attach manually"
@@ -2557,8 +2614,11 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     // Each OK entry renders a clickable preview tile (image thumbnail, real CSV
     // mini-table, or a typed file card that opens the Drive link) so the user can
     // confirm the RIGHT file is attached rather than trusting a green label.
-    var _att = Array.isArray(res.meta.attachments) ? res.meta.attachments : [];
+    var _att = Array.isArray(res.meta.attachments) ? res.meta.attachments.slice() : [];
     var _hasFail = _att.some(function (a) { return !a.ok; });
+    window._poReminderAttachments = _att;
+    window._poReminderManualAttachments = [];
+    window._poReminderManualAttachment = null;
 
     var _fmtSize = function (n) {
       var b = Number(n || 0);
@@ -2568,65 +2628,77 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       return (b / (1024 * 1024)).toFixed(2) + " MB";
     };
 
-    // Unique per-row id: filenames can contain characters that are invalid in
-    // an id, and the label must point at its own checkbox or clicking the
-    // text does nothing.
+    var _removeBtnHtml = function (source, idx) {
+      return '<button type="button" class="btn btn-sm btn-link text-danger p-0 ms-2 flex-shrink-0" ' +
+        'onclick="event.stopPropagation(); window.poReminderRemoveAttachment(\'' + source + '\',' + idx + ')" ' +
+        'title="' + attr_(i18n("po_reminder_remove_attachment", "Remove attachment")) + '" ' +
+        'aria-label="' + attr_(i18n("po_reminder_remove_attachment", "Remove attachment")) + '">' +
+        '<i class="bi bi-x-lg"></i></button>';
+    };
+
     var _attTile = function (a, ai) {
       if (!a.ok) {
-        return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center gap-2 text-danger">' +
+        return '<li class="list-unstyled mb-2"><div class="d-flex align-items-start justify-content-between gap-2">' +
+          '<div><div class="d-flex align-items-center gap-2 text-danger">' +
           '<i class="bi bi-exclamation-triangle-fill"></i><span>' +
           escHtml_(i18n("po_reminder_attach_failed", "Could not attach: {name}")).replace("{name}", String(a.label || "")) +
-          '</span></div><div class="small text-muted ms-4">' + escHtml_(String(a.reason || "")) + '</div></li>';
+          '</span></div><div class="small text-muted ms-4">' + escHtml_(String(a.reason || "")) + '</div></div>' +
+          _removeBtnHtml("server", ai) + '</div></li>';
       }
-      // Exactly one attachment is sent (the supplier quotation), so there is
-      // no checkbox: nothing to choose between. The size is shown so the user
-      // can confirm which file will go out.
       var _sizeTxt = _fmtSize(a.sizeBytes);
-      var _nameHtml = '<div class="fw-semibold text-truncate" style="max-width:220px;" title="' +
+      var _nameHtml = '<div class="fw-semibold text-truncate" style="max-width:260px;" title="' +
         attr_(a.label || "") + '">' + escHtml_(a.label || "") +
         (_sizeTxt ? ' <span class="text-muted fw-normal">(' + escHtml_(_sizeTxt) + ')</span>' : '') +
         '</div>';
 
       if (a.kind === "image" && a.previewImg) {
-        // Do NOT link to the data URL: that navigates the tab and dumps the
-        // base64 payload into the address bar. Open a lightbox instead, and
-        // offer the real Drive file as a separate link.
-        return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center gap-2">' +
+        return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center justify-content-between gap-2">' +
+          '<div class="d-flex align-items-center gap-2">' +
           '<img src="' + attr_(a.previewImg) + '" alt="" data-po-preview="' + attr_(a.previewImg) + '" ' +
           'style="width:56px;height:56px;object-fit:cover;border-radius:6px;border:1px solid #dee2e6;cursor:zoom-in;">' +
           '<div>' + _nameHtml +
           '<div class="small text-success"><i class="bi bi-check-circle"></i> ' +
           escHtml_(i18n("po_reminder_attached_tag", "attached")) +
-          ' <span class="text-muted">Â· ' + escHtml_(i18n("po_reminder_preview_open", "click to preview")) + '</span></div>' +
+          ' <span class="text-muted">&middot; ' + escHtml_(i18n("po_reminder_preview_open", "click to preview")) + '</span></div>' +
           (a.openUrl
-            ? '<a href="' + attr_(a.openUrl) + '" target="_blank" rel="noopener" ' +
-              'onclick="event.stopPropagation()" class="small">' +
+            ? '<a href="' + attr_((window.RECON_API && typeof window.RECON_API.resolveFileUrl === "function") ? window.RECON_API.resolveFileUrl(a.openUrl) : a.openUrl) + '" target="_blank" rel="noopener" ' +
+              'onclick="event.stopPropagation(); return window.RECON_API ? window.RECON_API.openFileInNewTab(this.href) : true;" class="small">' +
               escHtml_(i18n("po_reminder_open_drive", "open in Drive")) + '</a>'
             : '') +
-          '</div></div></li>';
+          '</div></div>' + _removeBtnHtml("server", ai) + '</div></li>';
       }
 
-      // PDF (or any file Drive cannot thumbnail): a typed card that opens the
-      // real Drive link in a new tab for confirmation.
       var _icon = a.kind === "pdf" ? "bi-file-earmark-pdf" : "bi-file-earmark";
       var _body =
         '<div class="d-flex align-items-center gap-2">' +
         '<i class="bi ' + _icon + ' text-danger" style="font-size:1.4rem;"></i><div>' + _nameHtml +
         '<div class="small text-success"><i class="bi bi-check-circle"></i> ' +
         escHtml_(i18n("po_reminder_attached_tag", "attached")) +
-        (a.mimeType ? ' <span class="text-muted">Â· ' + escHtml_(a.mimeType) + '</span>' : '') +
+        (a.mimeType ? ' <span class="text-muted">&middot; ' + escHtml_(a.mimeType) + '</span>' : '') +
         '</div></div></div>';
-      return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center gap-2">' +
+      return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center justify-content-between gap-2">' +
         (a.openUrl
-          ? '<a href="' + attr_(a.openUrl) + '" target="_blank" rel="noopener" ' +
-            'onclick="event.stopPropagation()" class="text-decoration-none">' + _body + '</a>'
-          : _body) + '</div></li>';
+          ? '<a href="' + attr_((window.RECON_API && typeof window.RECON_API.resolveFileUrl === "function") ? window.RECON_API.resolveFileUrl(a.openUrl) : a.openUrl) + '" target="_blank" rel="noopener" ' +
+            'onclick="event.stopPropagation(); return window.RECON_API ? window.RECON_API.openFileInNewTab(this.href) : true;" class="text-decoration-none">' + _body + '</a>'
+          : _body) + _removeBtnHtml("server", ai) + '</div></li>';
+    };
+
+    var _manualTile = function (m, mi) {
+      var _icon = (m.mimeType && m.mimeType.indexOf("pdf") !== -1) || /\.pdf$/i.test(m.name || "")
+        ? "bi-file-earmark-pdf"
+        : "bi-file-earmark";
+      return '<li class="list-unstyled mb-2"><div class="d-flex align-items-center justify-content-between gap-2">' +
+        '<div class="d-flex align-items-center gap-2">' +
+        '<i class="bi ' + _icon + ' text-primary" style="font-size:1.4rem;"></i>' +
+        '<div><div class="fw-semibold text-truncate" style="max-width:260px;" title="' + attr_(m.name || "") + '">' + escHtml_(m.name || "") + '</div>' +
+        '<div class="small text-success"><i class="bi bi-check-circle"></i> ' + escHtml_(i18n("po_reminder_attached_tag", "attached")) + '</div>' +
+        '</div></div>' + _removeBtnHtml("manual", mi) + '</div></li>';
     };
 
     _parts.push(
       '<div class="alert alert-light border py-2 small mb-0">' +
       '  <span class="fw-bold">' + getI18nText("po_reminder_attached") + '</span>' +
-      (_att.length ? '<ul class="mb-0 mt-2 ps-1">' + _att.map(_attTile).join("") + '</ul>' : '') +
+      '  <div id="poAttachmentsListWrap"></div>' +
       (_hasFail
         ? '<div class="mt-2 pt-2 border-top d-flex align-items-center gap-2 flex-wrap">' +
           '<button type="button" class="btn btn-sm btn-outline-primary" id="btnPoAttachManually">' +
@@ -2634,7 +2706,7 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
           '<span class="text-muted small" id="poAttachManualStatus">' +
           escHtml_(i18n("po_reminder_attach_manually_hint", "Choose the file from your computer; it will be sent instead of the broken link.")) +
           '</span>' +
-          '<input type="file" id="poAttachManualInput" class="d-none">' +
+          '<input type="file" id="poAttachManualInput" class="d-none" multiple>' +
           '</div>'
         : '') +
     '</div>');
@@ -2701,15 +2773,63 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         console.warn("PO preview lightbox failed:", e);
       }
     };
-    if (_modalBody) {
-      _modalBody.querySelectorAll("img[data-po-preview]").forEach(function (imgEl) {
+    var _renderPoAttachments = function () {
+      var wrap = document.getElementById("poAttachmentsListWrap");
+      if (!wrap) return;
+      var serverList = Array.isArray(window._poReminderAttachments) ? window._poReminderAttachments : [];
+      var manualList = Array.isArray(window._poReminderManualAttachments) ? window._poReminderManualAttachments : [];
+      if (!serverList.length && !manualList.length) {
+        wrap.innerHTML = '<div class="text-muted small mt-1">' + escHtml_(i18n("po_reminder_no_attachments", "No attachments selected.")) + '</div>';
+        return;
+      }
+      wrap.innerHTML = '<ul class="mb-0 mt-2 ps-1">' +
+        serverList.map(_attTile).join("") +
+        manualList.map(_manualTile).join("") +
+        '</ul>';
+      wrap.querySelectorAll("img[data-po-preview]").forEach(function (imgEl) {
         imgEl.addEventListener("click", function (ev) {
           ev.stopPropagation();
           _openLightbox(imgEl.getAttribute("data-po-preview"),
             (imgEl.parentNode && imgEl.parentNode.querySelector(".fw-semibold") || {}).textContent || "");
         });
       });
-    }
+    };
+
+    window.poReminderRemoveAttachment = function (source, idx) {
+      var removedLabel = "";
+      if (source === "manual") {
+        var mList = Array.isArray(window._poReminderManualAttachments) ? window._poReminderManualAttachments : [];
+        if (idx >= 0 && idx < mList.length) {
+          removedLabel = String((mList[idx] && mList[idx].name) || "");
+          mList.splice(idx, 1);
+          window._poReminderManualAttachments = mList;
+          window._poReminderManualAttachment = mList[0] || null;
+        }
+      } else {
+        var sList = Array.isArray(window._poReminderAttachments) ? window._poReminderAttachments : [];
+        if (idx >= 0 && idx < sList.length) {
+          removedLabel = String((sList[idx] && sList[idx].label) || "");
+          sList.splice(idx, 1);
+          window._poReminderAttachments = sList;
+        }
+      }
+      if (removedLabel) {
+        var bodyEd = document.querySelector("#emailModal [data-po-body]");
+        if (bodyEd) {
+          var pNodes = Array.from(bodyEd.querySelectorAll("p"));
+          pNodes.forEach(function (p) {
+            var txt = String(p.textContent || "").trim();
+            if (txt.indexOf("Documento de cotización del proveedor:") !== -1 && txt.indexOf(removedLabel) !== -1) {
+              p.remove();
+            }
+          });
+          bodyEd.dispatchEvent(new Event("input"));
+        }
+      }
+      _renderPoAttachments();
+    };
+
+    _renderPoAttachments();
 
     // ---- Manual attachment fallback ----
     var _fileInput = document.getElementById("poAttachManualInput");
@@ -2718,44 +2838,50 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     if (_btnManual && _fileInput) {
       _btnManual.onclick = function () { _fileInput.click(); };
       _fileInput.onchange = function () {
-        var file = _fileInput.files && _fileInput.files[0];
-        if (!file) return;
-        // 10 MB ceiling: beyond this the base64 round-trip to Apps Script is
-        // liable to be truncated, so refuse it instead of failing at send.
-        if (file.size > 10 * 1024 * 1024) {
-          Swal.fire(i18n("msg_warning", "Warning"),
-            i18n("msg_doc_too_large", "File is too large (max {max}).").replace("{max}", "10 MB"), "warning");
-          _fileInput.value = "";
-          return;
-        }
-        var reader = new FileReader();
-        reader.onload = function () {
-          try {
-            var dataUrl = String(reader.result || "");
-            var b64 = dataUrl.split(",")[1] || "";
-            if (!b64) throw new Error("no data");
-            window._poReminderManualAttachment = {
-              name: file.name,
-              mimeType: file.type || "application/octet-stream",
-              contentBase64: b64,
-            };
-            if (_statusManual) {
-              _statusManual.innerHTML =
-                '<span class="text-success"><i class="bi bi-check-circle"></i> ' +
-                escHtml_(i18n("po_reminder_attach_ready", "Ready to send: {name}"))
-                  .replace("{name}", file.name) + '</span>';
-            }
-          } catch (e) {
+        var files = _fileInput.files ? Array.from(_fileInput.files) : [];
+        if (!files.length) return;
+        for (var fi = 0; fi < files.length; fi++) {
+          if (files[fi].size > 10 * 1024 * 1024) {
             Swal.fire(i18n("msg_warning", "Warning"),
-              i18n("msg_doc_read_failed", "Could not read the file.") + " " + String(e), "warning");
+              i18n("msg_doc_too_large", "File is too large (max {max}).").replace("{max}", "10 MB"), "warning");
+            _fileInput.value = "";
+            return;
           }
+        }
+        Promise.all(files.map(function (file) {
+          return new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () {
+              var dataUrl = String(reader.result || "");
+              var b64 = dataUrl.split(",")[1] || "";
+              if (!b64) { reject(new Error("no data")); return; }
+              resolve({
+                name: file.name,
+                mimeType: file.type || "application/octet-stream",
+                contentBase64: b64,
+              });
+            };
+            reader.onerror = function () { reject(new Error("read failed")); };
+            reader.readAsDataURL(file);
+          });
+        })).then(function (list) {
+          var existing = Array.isArray(window._poReminderManualAttachments) ? window._poReminderManualAttachments : [];
+          window._poReminderManualAttachments = existing.concat(list);
+          window._poReminderManualAttachment = window._poReminderManualAttachments[0] || null;
+          _renderPoAttachments();
+          if (_statusManual) {
+            var names = list.map(function (x) { return x.name; }).join(", ");
+            _statusManual.innerHTML =
+              '<span class="text-success"><i class="bi bi-check-circle"></i> ' +
+              escHtml_(i18n("po_reminder_attach_ready", "Ready to send: {name}"))
+                .replace("{name}", names) + '</span>';
+          }
+        }).catch(function (e) {
+          Swal.fire(i18n("msg_warning", "Warning"),
+            i18n("msg_doc_read_failed", "Could not read the file.") + " " + String(e), "warning");
+        }).finally(function () {
           _fileInput.value = "";
-        };
-        reader.onerror = function () {
-          Swal.fire(i18n("msg_warning", "Warning"), i18n("msg_doc_read_failed", "Could not read the file."), "warning");
-          _fileInput.value = "";
-        };
-        reader.readAsDataURL(file);
+        });
       };
     }
 
@@ -2783,6 +2909,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     if (_bodyEl) {
       _bodyEl.innerHTML = res.mail.body || "";
       _bodyEl.addEventListener("input", function () { _poDraftBody = _bodyEl.innerHTML; });
+      ["mouseup", "keyup", "touchend"].forEach(function (evName) {
+        _bodyEl.addEventListener(evName, function () { window.poReminderSaveBodyRange(_bodyEl); });
+      });
     }
     if (_sigEl) {
       _sigEl.addEventListener("input", function () { _poDraftSig = _sigEl.innerHTML; });
@@ -2798,7 +2927,6 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
         getI18nText("btn_send_po_reminder") + '</button>';
     }
 
-    window._poReminderManualAttachment = null;
     window._poReminderDraft = {
       refId: res.meta.quoteId || res.meta.orderId || "",
       to: "",
@@ -2816,8 +2944,8 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     if (_sendBtn) { _sendBtn.onclick = window.sendPoReminderFromModal; }
 
     var _modalEl = document.getElementById("emailModal");
-    if (_modalEl) {
-      var _m = new bootstrap.Modal(_modalEl, { keyboard: true });
+    if (_modalEl && window.bootstrap && bootstrap.Modal) {
+      var _m = bootstrap.Modal.getOrCreateInstance(_modalEl, { keyboard: true });
       _m.show();
     }
     var _titleEl = document.querySelector("#emailModal .modal-title");
@@ -2828,17 +2956,85 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     }
   };
 
-  // Body-format toolbar for the PO-reminder editable body (mirrors RFQ execBodyCmd).
-  window.poReminderBodyCmd = function (btn, cmd) {
+  function resolvePoBodyEditor_(el) {
     var ed = null;
-    if (btn && btn.closest) {
-      var card = btn.closest(".shipment-group") || btn.closest(".card-body") || btn.parentElement;
+    if (el && el.closest) {
+      var card = el.closest(".shipment-group") || el.closest(".card-body") || el.parentElement;
       ed = (card && card.querySelector) ? card.querySelector("[data-po-body]") : null;
     }
-    if (!ed) ed = document.querySelector("#emailModal [data-po-body]");
+    return ed || document.querySelector("#emailModal [data-po-body]");
+  }
+
+  window.poReminderSaveBodyRange = function (el) {
+    var ed = (el && el.hasAttribute && el.hasAttribute("data-po-body")) ? el : resolvePoBodyEditor_(el);
+    if (!ed || !window.getSelection) return;
+    try {
+      var sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        var r = sel.getRangeAt(0);
+        if (ed.contains(r.commonAncestorContainer)) {
+          ed._savedPoRange = r.cloneRange();
+        }
+      }
+    } catch (e) {}
+  };
+
+  function restorePoBodyRange_(ed) {
+    if (!ed || !ed._savedPoRange || !window.getSelection) return;
+    try {
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(ed._savedPoRange);
+    } catch (e) {}
+  }
+
+  // Body-format toolbar for the PO-reminder editable body (mirrors RFQ execBodyCmd).
+  window.poReminderBodyCmd = function (btn, cmd, val) {
+    var ed = resolvePoBodyEditor_(btn);
     if (!ed) return;
     ed.focus();
-    try { document.execCommand(cmd, false, null); } catch (e) {}
+    restorePoBodyRange_(ed);
+    try { document.execCommand("styleWithCSS", false, true); } catch (e) {}
+    try { document.execCommand(cmd, false, val === undefined ? null : val); } catch (e) {}
+    window.poReminderSaveBodyRange(ed);
+    ed.dispatchEvent(new Event("input"));
+  };
+
+  window.poReminderBodyColor = function (el, kind, color) {
+    var ed = resolvePoBodyEditor_(el);
+    if (!ed) return;
+    ed.focus();
+    restorePoBodyRange_(ed);
+    try { document.execCommand("styleWithCSS", false, true); } catch (e) {}
+    var cmd = (kind === "hilite") ? "hiliteColor" : "foreColor";
+    var ok = false;
+    try { ok = document.execCommand(cmd, false, color); } catch (e) { ok = false; }
+    if (!ok && kind === "hilite") {
+      try { document.execCommand("backColor", false, color); } catch (e) {}
+    }
+    if (kind === "hilite") {
+      var bar = document.getElementById("poFmtHiliteBar");
+      var picker = document.getElementById("poFmtHilitePicker");
+      if (bar) bar.style.background = color === "transparent" ? "transparent" : color;
+      if (picker && /^#[0-9a-f]{6}$/i.test(color)) picker.value = color;
+    } else {
+      var fBar = document.getElementById("poFmtForeBar");
+      var fPicker = document.getElementById("poFmtForePicker");
+      if (fBar) fBar.style.background = color;
+      if (fPicker && /^#[0-9a-f]{6}$/i.test(color)) fPicker.value = color;
+    }
+    window.poReminderSaveBodyRange(ed);
+    ed.dispatchEvent(new Event("input"));
+  };
+
+  window.poReminderApplyCurrentColor = function (btn, kind) {
+    if (kind === "hilite") {
+      var p = document.getElementById("poFmtHilitePicker");
+      window.poReminderBodyColor(btn, "hilite", (p && p.value) || "#fff59d");
+    } else {
+      var fp = document.getElementById("poFmtForePicker");
+      window.poReminderBodyColor(btn, "fore", (fp && fp.value) || "#dc3545");
+    }
   };
 
   window.sendPoReminderFromModal = function () {
@@ -2895,17 +3091,26 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       (sigHtml ? '<hr style="margin:16px 0 8px 0;border:none;border-top:1px solid #ccc;">' + sigHtml : "");
 
     var meta = window._poReminderMeta || {};
+    var includedDocUrls = (Array.isArray(window._poReminderAttachments) ? window._poReminderAttachments : [])
+      .map(function (a) { return String((a && (a.url || a.openUrl)) || "").trim(); })
+      .filter(Boolean);
     var payloadBase = {
       quoteId: meta.quoteId || "",
+      quoteIds: Array.isArray(meta.quoteIds) ? meta.quoteIds : [],
+      quoteDbIds: Array.isArray(meta.quoteDbIds) ? meta.quoteDbIds : [],
       orderId: meta.orderId || "",
       supplier: meta.supplierName || "",
+      category: meta.categoryName || "",
       currentUserEmail: (window.currentUser && window.currentUser.email) || meta.senderEmail || "",
       to: window._poReminderDraft.to,
       cc: window._poReminderDraft.cc,
       subject: subjVal,
       body: finalBody,
-      // Replaces the failed Drive descriptor server-side (see buildPoReminderMail_).
+      filterAttachments: true,
+      includedDocUrls: includedDocUrls,
+      // Replaces failed Drive/R2 descriptors server-side (see buildPoReminderMail_).
       manualAttachment: window._poReminderManualAttachment || null,
+      manualAttachments: Array.isArray(window._poReminderManualAttachments) ? window._poReminderManualAttachments : [],
       fallbackProvider: "",
     };
 
@@ -3011,7 +3216,9 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
     }
     window._poReminderDraft = null;
     window._poReminderMeta = null;
+    window._poReminderAttachments = [];
     window._poReminderManualAttachment = null;
+    window._poReminderManualAttachments = [];
     window.restorePoEmailModalShell_();
   };
 
@@ -3104,6 +3311,494 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
       s.onload = runExport;
       s.onerror = () => Swal.fire(i18n("msg_warning"), i18n("msg_doc_libs_missing"), "warning");
       document.head.appendChild(s);
+    }
+  };
+
+  window.exportQuoteReqPdf = async function (orderId) {
+    const oid = String(orderId || "").trim();
+    if (!oid) return;
+    const source = (Array.isArray(visibleQuoteGroups) && visibleQuoteGroups.length)
+      ? visibleQuoteGroups
+      : (Array.isArray(groupedQuotes) ? groupedQuotes : []);
+    const groups = source.filter((g) => String(g.orderId || "").trim() === oid);
+    if (!groups.length) {
+      Swal.fire(i18n("msg_warning", "Warning"), i18n("msg_no_quotes_found", "No quotes found."), "warning");
+      return;
+    }
+
+    let mode = "detailed";
+    if (window.Swal) {
+      const choice = await Swal.fire({
+        icon: "question",
+        title: i18n("quote_pdf_export_title", "Export PDF"),
+        text: i18n("quote_pdf_export_prompt", "Select PDF export format for Req {req}:").replace("{req}", oid),
+        showConfirmButton: true,
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonText: i18n("quote_pdf_mode_normal", "Normal (Req Details)"),
+        denyButtonText: i18n("quote_pdf_mode_detailed", "Detailed (With Quotes)"),
+        cancelButtonText: i18n("btn_cancel", "Cancel"),
+        confirmButtonColor: "#0d6efd",
+        denyButtonColor: "#16324f",
+      });
+      if (choice.isConfirmed) {
+        mode = "normal";
+      } else if (choice.isDenied) {
+        mode = "detailed";
+      } else {
+        return;
+      }
+    }
+
+    const ensurePdfLibs = () => new Promise((resolve, reject) => {
+      if ((window.jspdf && window.jspdf.jsPDF) || window.jsPDF) {
+        resolve();
+        return;
+      }
+      const s1 = document.createElement("script");
+      s1.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+      s1.onload = () => {
+        const s2 = document.createElement("script");
+        s2.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js";
+        s2.onload = () => resolve();
+        s2.onerror = () => reject(new Error(i18n("msg_doc_libs_missing", "PDF libraries not available.")));
+        document.head.appendChild(s2);
+      };
+      s1.onerror = () => reject(new Error(i18n("msg_doc_libs_missing", "PDF libraries not available.")));
+      document.head.appendChild(s1);
+    });
+
+    const createPdfContext = (orientation) => {
+      const jsPdfCtor = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
+      if (!jsPdfCtor) {
+        throw new Error(i18n("msg_doc_libs_missing", "PDF libraries not available."));
+      }
+      const doc = new jsPdfCtor({ orientation: orientation || "landscape", unit: "pt", format: "a4" });
+      const runAutoTable = typeof doc.autoTable === "function"
+        ? (opts) => doc.autoTable(opts)
+        : (typeof window.autoTable === "function" ? (opts) => window.autoTable(doc, opts) : null);
+      if (!runAutoTable) {
+        throw new Error(i18n("msg_doc_libs_missing", "PDF autotable plugin not available."));
+      }
+      return { doc, runAutoTable };
+    };
+
+    const loadReqLogoDataUrl = async () => {
+      try {
+        const resp = await fetch("/templates/req-export-logo.png");
+        if (!resp.ok) return "";
+        const buf = await resp.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        return "data:image/png;base64," + btoa(bin);
+      } catch (_) {
+        return "";
+      }
+    };
+
+    const buildDetailedPdf = () => {
+      const { doc, runAutoTable } = createPdfContext();
+      const sites = Array.from(new Set(groups.map((g) => String(g.site || "").trim()).filter(Boolean)));
+      const reqDates = Array.from(new Set(groups.map((g) => String(g.reqDate || (g.reqDateIso ? quoteReqDateFromIso(g.reqDateIso) : "")).trim()).filter(Boolean)));
+      const totalItems = groups.reduce((sum, g) => sum + quoteCardRows(g).length, 0);
+
+      doc.setFontSize(16);
+      doc.setTextColor(22, 50, 79);
+      doc.text(`${i18n("lbl_req", "Req")} ${oid} - ${i18n("quote_management_title", "Quote Management")}`, 40, 32);
+
+      doc.setFontSize(9);
+      doc.setTextColor(90);
+      const metaLine = [
+        `${i18n("site", "Site")}: ${sites.join(", ") || "-"}`,
+        `${i18n("lbl_req_date", "Req Date")}: ${reqDates[0] || "-"}`,
+        `${i18n("lbl_quotes", "Quotes")}: ${groups.length}`,
+        `${i18n("lbl_items_card", "Items")}: ${totalItems}`,
+        `Exported: ${new Date().toLocaleString()}`
+      ].join("  |  ");
+      doc.text(metaLine, 40, 48);
+
+      const fmtMoney = (val, curr) => {
+        const n = Number(val || 0) || 0;
+        const c = String(curr || "CLP").trim().toUpperCase();
+        const decimals = c === "CLP" ? 0 : 2;
+        return n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+      };
+
+      const summaryHead = [[
+        "Quote ID",
+        i18n("lbl_supplier", "Supplier"),
+        i18n("col_category", "Category"),
+        i18n("lbl_items_card", "Items"),
+        i18n("status", "Status"),
+        "Currency",
+        i18n("lbl_subtotal", "Subtotal"),
+        i18n("lbl_discount", "Discount"),
+        i18n("lbl_freight", "Transport"),
+        i18n("lbl_grand_total", "Total"),
+      ]];
+
+      const summaryBody = groups.map((g) => {
+        const rows = quoteCardRows(g);
+        const money = quoteMoneySummary(rows);
+        const curr = (rows[0] && rows[0].currency) || g.currency || "CLP";
+        const domStatus = quoteGroupDominantStatus(rows);
+        return [
+          g.quoteId || "-",
+          g.supplier || "-",
+          g.category + (g.subCategory ? " / " + g.subCategory : ""),
+          String(rows.length),
+          quoteStatusLabel(domStatus),
+          curr,
+          fmtMoney(money.subtotal, curr),
+          fmtMoney(money.discount, curr),
+          fmtMoney(money.freight, curr),
+          fmtMoney(money.total, curr),
+        ];
+      });
+
+      runAutoTable({
+        startY: 60,
+        head: summaryHead,
+        body: summaryBody,
+        theme: "grid",
+        styles: { fontSize: 8, cellPadding: 3 },
+        headStyles: { fillColor: [13, 110, 253], textColor: 255 },
+        margin: { left: 40, right: 40 },
+      });
+
+      const detailHead = [[
+        "Quote ID",
+        i18n("lbl_supplier", "Supplier"),
+        "GEO",
+        "P/N",
+        "Description",
+        "Qty",
+        "Appr.",
+        "Curr",
+        "Unit Price",
+        "Disc %",
+        "Net Unit",
+        "Total",
+        i18n("status", "Status"),
+      ]];
+
+      const detailBody = [];
+      groups.forEach((g) => {
+        const rows = quoteCardRows(g);
+        rows.forEach((it) => {
+          const q = quoteLineQtys(it);
+          const comm = quoteLineCommercials(it);
+          const status = normalizeQuoteItemStatus(it.estado || it.status);
+          const basis = isQuoteQtyFrozenStatus(status) ? q.approved : q.quoted;
+          const lineNet = comm.price > 0 ? Math.round(comm.netUnit * basis * 100) / 100 : (Number(itemProp(it, "total_price", "total")) || 0);
+          const curr = it.currency || g.currency || "CLP";
+          detailBody.push([
+            it.quoteId || g.quoteId || "-",
+            g.supplier || "-",
+            it.geo || "",
+            it.pn || it.p || "",
+            it.es || it.desc || "",
+            String(q.quoted),
+            isQuoteQtyFrozenStatus(status) ? String(q.approved) : "-",
+            curr,
+            fmtMoney(comm.price, curr),
+            comm.discountPct ? `${comm.discountPct}%` : "0%",
+            fmtMoney(comm.netUnit, curr),
+            fmtMoney(lineNet, curr),
+            quoteStatusLabel(status),
+          ]);
+        });
+      });
+
+      const nextY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 14 : 180;
+      runAutoTable({
+        startY: nextY,
+        head: detailHead,
+        body: detailBody,
+        theme: "grid",
+        styles: { fontSize: 7, cellPadding: 2.5, overflow: "linebreak" },
+        headStyles: { fillColor: [22, 50, 79], textColor: 255 },
+        columnStyles: {
+          4: { cellWidth: 165 },
+          5: { halign: "right" },
+          6: { halign: "right" },
+          8: { halign: "right" },
+          9: { halign: "right" },
+          10: { halign: "right" },
+          11: { halign: "right" },
+        },
+        margin: { left: 40, right: 40 },
+      });
+
+      const safeOrder = oid.replace(/[^A-Za-z0-9_-]/g, "_");
+      doc.save(`Req_${safeOrder}_Quotes.pdf`);
+    };
+
+    const buildNormalReqPdf = async () => {
+      const refParts = oid.split("+").map((s) => s.trim()).filter(Boolean);
+      let reqRows = [];
+      let logoDataUrl = "";
+      try {
+        const [allReqRows, logo] = await Promise.all([
+          (window.RECON_API && typeof window.RECON_API.getRequirementsHistory === "function")
+            ? window.RECON_API.getRequirementsHistory().catch(() => [])
+            : Promise.resolve([]),
+          loadReqLogoDataUrl(),
+        ]);
+        logoDataUrl = logo || "";
+        if (Array.isArray(allReqRows)) {
+          reqRows = allReqRows.filter((r) => {
+            const ord = String((r && r.order) || "").trim();
+            return ord === oid || refParts.includes(ord);
+          });
+        }
+      } catch (err) {
+        console.warn("[exportQuoteReqPdf] Requirement history lookup failed, using quote items fallback:", err);
+      }
+
+      let reqMeta = {
+        date: "",
+        site: "",
+        subArea: "",
+        subAreaNo: "",
+        requester: "",
+        category: "",
+        notes: "",
+      };
+      let lineRows = [];
+
+      const plainNotes = (val) => {
+        const s = String(val || "").trim();
+        if (!s) return "";
+        if (typeof window.notesToPlainText === "function") return window.notesToPlainText(s, 5000);
+        return s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      };
+
+      const inv = window.inventory || window.fullInventory || [];
+      const formatDesc = (geo, rawEs, rawEn) => {
+        const product = inv.find((p) => String(p.geo) === String(geo));
+        const es = String((product && product.es) || rawEs || "").trim();
+        const en = String((product && product.en) || rawEn || "").trim();
+        if (es && en && es.toLowerCase() !== en.toLowerCase()) return `${es}\n${en}`;
+        return es || en || "";
+      };
+
+      if (reqRows.length > 0) {
+        const first = reqRows[0];
+        reqMeta = {
+          date: Array.from(new Set(reqRows.map((r) => String(r.fecha || "").trim()).filter(Boolean))).join(", "),
+          site: Array.from(new Set(reqRows.map((r) => String(r.faena || "").trim()).filter(Boolean))).join(", "),
+          subArea: first.subArea || "",
+          subAreaNo: first.subAreaNo || "",
+          requester: Array.from(new Set(reqRows.map((r) => String(r.user || r.solicitante || "").trim()).filter(Boolean))).join(", "),
+          category: Array.from(new Set(reqRows.map((r) => String(r.category || "").trim()).filter(Boolean))).join(", "),
+          notes: Array.from(new Set(reqRows.map((r) => plainNotes(r.notes)).filter(Boolean))).join(" | "),
+        };
+        lineRows = reqRows.map((r, idx) => [
+          String(idx + 1),
+          r.pn || "",
+          r.geo || "",
+          formatDesc(r.geo, r.desc, ""),
+          String(Number(r.cant) || 0),
+          plainNotes(r.itemNotes) || "-",
+        ]);
+      } else {
+        // Fallback: deduplicate unique items across the Req's quote cards without quote/supplier details
+        const sites = Array.from(new Set(groups.map((g) => String(g.site || "").trim()).filter(Boolean)));
+        const cats = Array.from(new Set(groups.map((g) => String(g.category || "").trim()).filter(Boolean)));
+        const reqDates = Array.from(new Set(groups.map((g) => String(g.reqDate || (g.reqDateIso ? quoteReqDateFromIso(g.reqDateIso) : "")).trim()).filter(Boolean)));
+        reqMeta = {
+          date: reqDates[0] || "",
+          site: sites.join(", "),
+          subArea: "",
+          subAreaNo: "",
+          requester: "",
+          category: cats.join(", "),
+          notes: "",
+        };
+        const seen = new Map();
+        groups.forEach((g) => {
+          quoteCardRows(g).forEach((it) => {
+            const key = quoteLineKey(it);
+            if (!seen.has(key)) seen.set(key, it);
+          });
+        });
+        lineRows = Array.from(seen.values()).map((it, idx) => {
+          const q = quoteLineQtys(it);
+          const itemNote = Array.isArray(it.reqItemNotes) && it.reqItemNotes.length
+            ? it.reqItemNotes.map((n) => plainNotes(n.notes)).filter(Boolean).join(" | ")
+            : "";
+          return [
+            String(idx + 1),
+            it.pn || it.p || "",
+            it.geo || "",
+            formatDesc(it.geo, it.es || it.desc, it.en),
+            String(q.quoted),
+            itemNote || "-",
+          ];
+        });
+      }
+
+      // Portrait A4 matching REQ_Template.html
+      const { doc, runAutoTable } = createPdfContext("portrait");
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const margin = 36;
+      const contentWidth = pageWidth - margin * 2;
+      let y = 32;
+
+      // Header: Logo + RECON DRILLING on left, INTERNAL MATERIAL REQUIREMENT + No. de Req. on right
+      if (logoDataUrl) {
+        try {
+          doc.addImage(logoDataUrl, "PNG", margin, y, 95, 40);
+          y += 50;
+        } catch (_) {
+          y += 12;
+        }
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(16);
+      doc.setTextColor(0, 0, 0);
+      doc.text("RECON DRILLING", margin, y + 6);
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(13);
+      doc.setTextColor(0, 86, 179);
+      doc.text("INTERNAL MATERIAL REQUIREMENT", pageWidth - margin, y - 6, { align: "right" });
+
+      doc.setFontSize(11);
+      doc.setTextColor(51, 51, 51);
+      doc.text(`No. de Req. ${oid}`, pageWidth - margin, y + 10, { align: "right" });
+
+      y += 18;
+      doc.setDrawColor(0, 86, 179);
+      doc.setLineWidth(1.5);
+      doc.line(margin, y, pageWidth - margin, y);
+      y += 14;
+
+      // Meta table matching REQ_Template.html (.meta-table)
+      runAutoTable({
+        startY: y,
+        body: [
+          [
+            { content: "DATE / FECHA", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.date || "-",
+            { content: "REQUESTED BY / SOLICITADO POR", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.requester || "-",
+          ],
+          [
+            { content: "SITE / FAENA", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.site || "-",
+            { content: "CATEGORY / CATEGORÍA", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.category || "-",
+          ],
+          [
+            { content: "SUBAREA", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.subArea || "-",
+            { content: "SUBAREA No.", styles: { fillColor: [248, 249, 250], fontStyle: "bold" } },
+            reqMeta.subAreaNo || "-",
+          ],
+        ],
+        theme: "grid",
+        styles: { fontSize: 8.5, cellPadding: 4.5, textColor: [51, 51, 51], lineColor: [230, 230, 230], lineWidth: 0.5 },
+        columnStyles: {
+          0: { cellWidth: contentWidth * 0.22 },
+          1: { cellWidth: contentWidth * 0.28 },
+          2: { cellWidth: contentWidth * 0.24 },
+          3: { cellWidth: contentWidth * 0.26 },
+        },
+        margin: { left: margin, right: margin },
+      });
+
+      // Shipping / Notes two-column box matching REQ_Template.html (.shipping-table)
+      const shipY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 14 : y + 70;
+      const shipText =
+        "SHIP TO / ENVIAR A:\n" +
+        "RECON DRILLING CHILE SPA\n" +
+        "ARRAYAN 2750 OFICINA 802 PISO 8\n" +
+        "PROVIDENCIA, SANTIAGO\n" +
+        "RUT 77.634.636-5";
+      const notesText = "NOTES / NOTAS:\n" + (reqMeta.notes || "N/A");
+
+      runAutoTable({
+        startY: shipY,
+        body: [[shipText, "", notesText]],
+        theme: "plain",
+        styles: { fontSize: 8.5, cellPadding: 7, valign: "top", textColor: [51, 51, 51] },
+        columnStyles: {
+          0: { cellWidth: contentWidth * 0.48, lineColor: [221, 221, 221], lineWidth: 0.75 },
+          1: { cellWidth: contentWidth * 0.04, cellPadding: 0 },
+          2: { cellWidth: contentWidth * 0.48, lineColor: [221, 221, 221], lineWidth: 0.75 },
+        },
+        didParseCell: function (data) {
+          if (data.column.index === 1) {
+            data.cell.styles.lineWidth = 0;
+          }
+        },
+        margin: { left: margin, right: margin },
+      });
+
+      // Items table matching REQ_Template.html (.items-table)
+      const itemsStartY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 16 : shipY + 80;
+      runAutoTable({
+        startY: itemsStartY,
+        head: [[
+          "LINE",
+          "PART NO.",
+          "LOCATION (GEO)",
+          "DESCRIPTION",
+          "QTY",
+          "ITEM NOTES / NOTAS",
+        ]],
+        body: lineRows,
+        theme: "grid",
+        styles: { fontSize: 8.5, cellPadding: 5, overflow: "linebreak", textColor: [51, 51, 51], lineColor: [238, 238, 238], lineWidth: 0.5 },
+        headStyles: { fillColor: [0, 86, 179], textColor: 255, fontStyle: "bold" },
+        columnStyles: {
+          0: { halign: "center", cellWidth: contentWidth * 0.07 },
+          1: { cellWidth: contentWidth * 0.14 },
+          2: { cellWidth: contentWidth * 0.15 },
+          3: { cellWidth: contentWidth * 0.36 },
+          4: { halign: "center", cellWidth: contentWidth * 0.08 },
+          5: { cellWidth: contentWidth * 0.20 },
+        },
+        margin: { left: margin, right: margin },
+      });
+
+      // Footer matching REQ_Template.html (.footer)
+      const pageHeight = doc.internal.pageSize.getHeight();
+      let footerY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 36 : itemsStartY + 80;
+      if (footerY + 60 > pageHeight - 24) {
+        doc.addPage();
+        footerY = 60;
+      }
+      doc.setDrawColor(204, 204, 204);
+      doc.setLineWidth(0.75);
+      doc.line(margin, footerY, pageWidth - margin, footerY);
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.5);
+      doc.setTextColor(119, 119, 119);
+      doc.text("AUTHORIZED SIGNATURE / FIRMA AUTORIZADA", pageWidth / 2, footerY + 16, { align: "center" });
+      doc.text("__________________________________________", pageWidth / 2, footerY + 42, { align: "center" });
+      doc.text("RECON DRILLING CHILE SPA - ERP SYSTEM GENERATED", pageWidth / 2, footerY + 55, { align: "center" });
+
+      const safeOrder = oid.replace(/[^A-Za-z0-9_-]/g, "_");
+      doc.save(`${safeOrder}.pdf`);
+    };
+
+    try {
+      await ensurePdfLibs();
+      if (mode === "normal") {
+        await buildNormalReqPdf();
+      } else {
+        buildDetailedPdf();
+      }
+    } catch (err) {
+      console.error("[exportQuoteReqPdf] Failed:", err);
+      Swal.fire(i18n("msg_error", "Error"), String(err && err.message ? err.message : err), "error");
     }
   };
 
@@ -3528,61 +4223,61 @@ function buildInternalDualTableEmailHtml(quotedItems, bodegaItems, quoteId) {
   // is the quote-level charge read from its single carrier input, so it can only
   // ever be counted once no matter how many lines the quote has.
   window.updateQuoteEditTotalSum = function () {
-    const tbodyEl = document.getElementById("quoteEditBody");
-    const sumEl = document.getElementById("quoteEditTotalSum");
-    if (!tbodyEl || !sumEl) return;
+  const tbodyEl = document.getElementById("quoteEditBody");
+  const sumEl = document.getElementById("quoteEditTotalSum");
+  if (!tbodyEl || !sumEl) return;
 
-    let subtotal = 0; // net goods value (discount applied, no transport)
-    let discount = 0; // money granted by the supplier discount
-    let freight = 0;  // transport, counted once (carrier input only)
+  const discountPct = normalizeQuoteDiscountPct(
+    document.getElementById("quoteEditDiscount")?.value
+  );
+  const freight = normalizeQuoteFreight(
+    document.getElementById("quoteEditFreight")?.value
+  );
 
-    Array.from(tbodyEl.querySelectorAll("tr")).forEach((tr, rowIdx) => {
-      const totalInput = tr.querySelector(".edit-total");
-      const priceInput = tr.querySelector(".edit-price");
-      if (!totalInput || !priceInput) return;
+  let subtotal = 0; // net goods value (discount applied, no transport)
+  let grossSum = 0;
 
-      // ðŸ’° Transport lives in the quote-level bar (single value for the whole
-      // quote) and lands in the totals once, on the carrier row.
-      const barFreight = normalizeQuoteFreight(
-        document.getElementById("quoteEditFreight")?.value);
+  Array.from(tbodyEl.querySelectorAll("tr")).forEach((tr) => {
+    const priceInput = tr.querySelector(".edit-price");
+    const totalInput = tr.querySelector(".edit-total");
+    if (!priceInput || !totalInput) return;
+
+    const price = Number(priceInput.value || 0) || 0;
+    const basisQty = quoteRowBasisQty_(tr);
+
+    if (price > 0) {
+      const netUnit = quoteNetUnitPrice(price, discountPct);
+      subtotal += Math.round(netUnit * basisQty * 100) / 100;
+      grossSum += Math.round(price * basisQty * 100) / 100;
+    } else {
+      // Lump-sum line: keep stored goods total without double-subtracting freight
       const rowIsCarrier = Number(tr.dataset.row) === window._quoteFreightCarrierIdx;
-      const lineFreight = rowIsCarrier ? barFreight : 0;
-      if (rowIsCarrier) freight = barFreight;
+      const prevFreight = rowIsCarrier ? Number(tr.dataset.origFreight || 0) || 0 : 0;
+      const lumpGoods = Math.max(0, (Number(totalInput.value || 0) || 0) - prevFreight);
+      subtotal += lumpGoods;
+      grossSum += lumpGoods;
+    }
+  });
 
-      const price = Number(priceInput.value || 0) || 0;
-      const lineTotal = Number(totalInput.value || 0) || 0;
-      const lineNet = lineTotal - lineFreight; // goods part of the line
+  subtotal = Math.round(subtotal * 100) / 100;
+  const discount = Math.max(0, Math.round((grossSum - subtotal) * 100) / 100);
+  const freightRounded = Math.round(freight * 100) / 100;
+  const total = Math.round((subtotal + freightRounded) * 100) / 100;
+  const fmt = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-      // Gross value of the same lines BEFORE the supplier discount. A price of 0
-      // is a lump sum (no price x qty relationship), so it can show no discount.
-      const gross = price > 0
-        ? Math.round(price * quoteRowBasisQty_(tr) * 100) / 100
-        : lineNet;
-      discount += Math.max(0, Math.round((gross - lineNet) * 100) / 100);
-      subtotal += lineNet;
-    });
+  const moneyLine = (label, value, cls) =>
+    `<div class="d-flex justify-content-between gap-4 ${cls || ""}"><span>${label}</span><span>${value}</span></div>`;
+  sumEl.innerHTML =
+    moneyLine(`${i18n("lbl_subtotal", "Subtotal")}:`, fmt(subtotal)) +
+    moneyLine(
+      `${i18n("lbl_discount", "Discount")}:`,
+      discount > 0 ? `-${fmt(discount)}` : fmt(0),
+      "text-success"
+    ) +
+    moneyLine(`${i18n("lbl_freight", "Transport")}:`, fmt(freightRounded), "text-info") +
+    `<div class="d-flex justify-content-between gap-4 border-top mt-1 pt-1 fw-bold"><span>${i18n("lbl_grand_total", "Total")}: </span><span>${fmt(total)}</span></div>`;
+};
 
-    subtotal = Math.round(subtotal * 100) / 100;
-    discount = Math.round(discount * 100) / 100;
-    freight = Math.round(freight * 100) / 100;
-    const total = Math.round((subtotal + freight) * 100) / 100;
-    const fmt = (n) => Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-    // ðŸ’° One figure PER LINE: Subtotal / Discount / Transport / Total
-    // stacked as label-left / amount-right rows. The old inline spans wrapped
-    // into an unreadable jumble inside the narrow Total column of the footer.
-    const moneyLine = (label, value, cls) =>
-      `<div class="d-flex justify-content-between gap-4 ${cls || ""}"><span>${label}</span><span>${value}</span></div>`;
-    sumEl.innerHTML =
-      moneyLine(`${i18n("lbl_subtotal", "Subtotal")}:`, fmt(subtotal)) +
-      moneyLine(
-        `${i18n("lbl_discount", "Discount")}:`,
-        discount > 0 ? `-${fmt(discount)}` : fmt(0),
-        "text-success"
-      ) +
-      moneyLine(`${i18n("lbl_freight", "Transport")}:`, fmt(freight), "text-info") +
-      `<div class="d-flex justify-content-between gap-4 border-top mt-1 pt-1 fw-bold"><span>${i18n("lbl_grand_total", "Total")}: </span><span>${fmt(total)}</span></div>`;
-  };
 
   // Build <option>s for a per-row Currency select from the Validation cache
   // (window.CachedDataVal.currencies => [{ name, code, symbol }]). Falls back

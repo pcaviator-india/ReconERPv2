@@ -62,7 +62,8 @@ const MODULE_DEFINITIONS = [
   { key: 'notifications', category: 'System', name: 'In-App Notifications', moduleFile: 'Notifications.html', navId: 'nav-Notifications' },
   { key: 'chat', category: 'System', name: 'Chat (1-to-1 & Groups)', moduleFile: 'Chat.html', navId: 'nav-Chat' },
   { key: 'purchase_orders', category: 'Procurement', name: 'Purchase Orders', moduleFile: 'CreatePO.html', navId: 'nav-CreatePO' },
-  { key: 'purchase_limits', category: 'Procurement', name: 'Purchase Limits', moduleFile: 'Limits.html', navId: 'nav-Limits' }
+  { key: 'purchase_limits', category: 'Procurement', name: 'Purchase Limits', moduleFile: 'Limits.html', navId: 'nav-Limits' },
+  { key: 'guia_despacho', category: 'Inventory', name: 'Create Guia Despacho', moduleFile: 'GuiaDespacho.html', navId: 'nav-GuiaDespacho' }
 ];
 
 // Matrix templates for each system role:
@@ -89,7 +90,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['notifications', 1, 1, 1, 'all'],
     ['chat', 1, 1, 1, 'all'],
     ['purchase_orders', 1, 1, 1, 'all'],
-    ['purchase_limits', 1, 1, 1, 'all']
+    ['purchase_limits', 1, 1, 1, 'all'],
+    ['guia_despacho', 1, 1, 1, 'all']
   ],
   gm: [
     ['req_create', 1, 1, 1, 'all'],
@@ -112,7 +114,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['notifications', 1, 1, 1, 'all'],
     ['chat', 1, 1, 1, 'all'],
     ['purchase_orders', 1, 1, 1, 'all'],
-    ['purchase_limits', 1, 1, 1, 'all']
+    ['purchase_limits', 1, 1, 1, 'all'],
+    ['guia_despacho', 1, 1, 1, 'all']
   ],
   manager: [
     ['req_create', 1, 1, 1, 'all'],
@@ -131,7 +134,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['assets', 1, 1, 1, 'all'],
     ['system_integrations', 0, 0, 0, 'all'],
     ['admin_val', 0, 0, 0, 'all'],
-    ['site_transfer', 1, 1, 1, 'all']
+    ['site_transfer', 1, 1, 1, 'all'],
+    ['guia_despacho', 1, 1, 1, 'all']
   ],
   office: [
     ['req_create', 1, 1, 0, 'all'],
@@ -150,7 +154,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['assets', 1, 1, 0, 'all'],
     ['system_integrations', 0, 0, 0, 'all'],
     ['admin_val', 0, 0, 0, 'all'],
-    ['site_transfer', 1, 1, 0, 'assigned']
+    ['site_transfer', 1, 1, 0, 'assigned'],
+    ['guia_despacho', 1, 1, 0, 'all']
   ],
   user: [
     ['req_create', 1, 1, 0, 'assigned'],
@@ -169,7 +174,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['assets', 1, 0, 0, 'assigned'],     // Own site assets
     ['system_integrations', 0, 0, 0, 'all'],
     ['admin_val', 0, 0, 0, 'all'],
-    ['site_transfer', 1, 1, 0, 'assigned']  // Own site transfers (sent or received)
+    ['site_transfer', 1, 1, 0, 'assigned'],  // Own site transfers (sent or received)
+    ['guia_despacho', 1, 1, 0, 'assigned']   // Own site requisitions -> Guia Despacho
   ],
   driver: [
     ['req_create', 0, 0, 0, 'assigned'],
@@ -188,7 +194,8 @@ const ROLE_PERMISSIONS_DEFAULTS = {
     ['assets', 0, 0, 0, 'assigned'],
     ['system_integrations', 0, 0, 0, 'all'],
     ['admin_val', 0, 0, 0, 'all'],
-    ['site_transfer', 0, 0, 0, 'assigned']
+    ['site_transfer', 0, 0, 0, 'assigned'],
+    ['guia_despacho', 0, 0, 0, 'assigned']
   ]
 };
 

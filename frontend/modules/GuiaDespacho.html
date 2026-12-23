@@ -1,0 +1,500 @@
+<!-- ================================================================
+     GuiaDespacho.html — Create Guía de Despacho & InputDTE Bridge
+     Select items primarily from Requisitions (REQ) and secondarily
+     from Product Catalog, split into <=60-line batches, dispatch to
+     InputSoft via Chrome/Edge extension, and record resulting Folios.
+     ================================================================ -->
+<div id="guiaDespachoModule" class="container-fluid px-3 py-3">
+
+  <!-- Top Header -->
+  <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+      <h4 class="mb-0 fw-bold">
+        <i class="bi bi-file-earmark-arrow-up me-2 text-primary"></i>
+        <span data-i18n="gd_title">Create Guía de Despacho</span>
+      </h4>
+      <small class="text-muted" data-i18n="gd_subtitle">
+        Select items from Requisitions or Product Catalog, send batches (max 60 lines) to InputSoft, and save returned Guía Nos.
+      </small>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="gdExtStatusBadge" class="badge bg-warning text-dark px-3 py-2" style="cursor:pointer;" onclick="GuiaDespachoModule.showExtensionHelp()">
+        <i class="bi bi-plug me-1"></i>
+        <span id="gdExtStatusText" data-i18n="gd_ext_checking">Checking InputDTE Extension...</span>
+      </span>
+      <button type="button" class="btn btn-outline-info btn-sm" onclick="GuiaDespachoModule.showExtensionHelp()">
+        <i class="bi bi-question-circle me-1"></i><span data-i18n="gd_ext_setup">Extension Setup</span>
+      </button>
+      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="GuiaDespachoModule.refresh()">
+        <i class="bi bi-arrow-clockwise me-1"></i><span data-i18n="btn_refresh">Refresh</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Module Alert -->
+  <div id="gdAlert" class="alert d-none mb-3" role="alert"></div>
+
+  <!-- Navigation Tabs -->
+  <ul class="nav nav-tabs mb-3" id="gdMainTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link active fw-semibold" id="gdTabCreateBtn" data-bs-toggle="tab" data-bs-target="#gdCreatePane" type="button" role="tab">
+        <i class="bi bi-plus-square me-1"></i><span data-i18n="gd_tab_create">Create Guía</span>
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link fw-semibold" id="gdTabHistoryBtn" data-bs-toggle="tab" data-bs-target="#gdHistoryPane" type="button" role="tab" onclick="GuiaDespachoModule.loadHistory()">
+        <i class="bi bi-journal-check me-1"></i><span data-i18n="gd_tab_history">Guía History &amp; Folios</span>
+        <span id="gdPendingFolioBadge" class="badge bg-danger rounded-pill ms-1 d-none">0</span>
+      </button>
+    </li>
+  </ul>
+
+  <div class="tab-content" id="gdMainTabContent">
+
+    <!-- ==================== TAB 1: CREATE GUIA ==================== -->
+    <div class="tab-pane fade show active" id="gdCreatePane" role="tabpanel">
+
+      <!-- Card 1: Receptor, Transfer Type & References -->
+      <div class="card shadow-sm border-0 rounded-4 mb-3">
+        <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="fw-bold mb-0">
+            <i class="bi bi-building me-2 text-primary"></i>
+            <span data-i18n="gd_header_section">1. Receptor, Tipo de Traslado &amp; Referencias</span>
+          </h6>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-primary btn-sm" onclick="GuiaDespachoModule.applyReconInternalPreset()">
+              <i class="bi bi-truck me-1"></i><span data-i18n="gd_preset_internal">Internal Transfer (RECON 77634636-5)</span>
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" onclick="GuiaDespachoModule.clearHeaderPreset()">
+              <i class="bi bi-eraser me-1"></i><span data-i18n="gd_preset_custom">Custom Receptor</span>
+            </button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="row g-3">
+            <div class="col-md-3">
+              <label class="form-label fw-semibold small" data-i18n="gd_rut_receptor">RUT Receptor</label>
+              <input type="text" id="gdRutReceptor" class="form-control form-control-sm" placeholder="77634636-5">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label fw-semibold small" data-i18n="gd_razon_social">Razón Social</label>
+              <input type="text" id="gdRazonSocial" class="form-control form-control-sm" placeholder="RECON DRILLING CHILE SPA">
+            </div>
+            <div class="col-md-3">
+              <label class="form-label fw-semibold small" data-i18n="gd_tipo_traslado">Tipo de Traslado</label>
+              <select id="gdTipoTraslado" class="form-select form-select-sm">
+                <option value="5" selected>5 - Traslados internos</option>
+                <option value="1">1 - Operación constituye venta</option>
+                <option value="2">2 - Ventas por efectuar</option>
+                <option value="3">3 - Consignaciones</option>
+                <option value="4">4 - Entrega gratuita</option>
+                <option value="6">6 - Otros traslados no venta</option>
+                <option value="7">7 - Guía de devolución</option>
+                <option value="8">8 - Traslado para exportación (no venta)</option>
+                <option value="9">9 - Venta para exportación</option>
+              </select>
+            </div>
+            <div class="col-md-2">
+              <label class="form-label fw-semibold small" data-i18n="gd_forma_pago">Forma de Pago</label>
+              <select id="gdFormaPago" class="form-select form-select-sm">
+                <option value="8506">Contado</option>
+                <option value="8507">Crédito</option>
+                <option value="8508" selected>Gratis</option>
+              </select>
+            </div>
+
+            <!-- Reference Row -->
+            <div class="col-12">
+              <div class="border rounded-3 p-2 bg-light">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                  <div class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" id="gdIncludeRef" checked>
+                    <label class="form-check-label fw-semibold small" for="gdIncludeRef" data-i18n="gd_include_ref">
+                      Include Document Reference in InputSoft (Referencias)
+                    </label>
+                  </div>
+                </div>
+                <div class="row g-2" id="gdRefFields">
+                  <div class="col-md-3">
+                    <label class="form-label small text-muted mb-1" data-i18n="gd_ref_tipo">Tipo Referencia</label>
+                    <select id="gdRefTipo" class="form-select form-select-sm">
+                      <option value="802" selected>802 - Nota de Pedido (REQ)</option>
+                      <option value="801">801 - Orden de Compra</option>
+                      <option value="14">14 - OC</option>
+                      <option value="52">52 - Guía de Despacho Electrónica</option>
+                      <option value="17">17 - HES</option>
+                      <option value="3">3 - CMV</option>
+                    </select>
+                  </div>
+                  <div class="col-md-3">
+                    <label class="form-label small text-muted mb-1" data-i18n="gd_ref_doc">Documento</label>
+                    <input type="text" id="gdRefDoc" class="form-control form-control-sm" placeholder="e.g. REQ-1392">
+                  </div>
+                  <div class="col-md-2">
+                    <label class="form-label small text-muted mb-1" data-i18n="gd_ref_fecha">Fecha</label>
+                    <input type="date" id="gdRefFecha" class="form-control form-control-sm">
+                  </div>
+                  <div class="col-md-4">
+                    <label class="form-label small text-muted mb-1" data-i18n="gd_ref_glosa">Glosa</label>
+                    <input type="text" id="gdRefGlosa" class="form-control form-control-sm" placeholder="Ref. Glosa">
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2: Dual Source Item Selection -->
+      <div class="card shadow-sm border-0 rounded-4 mb-3">
+        <div class="card-header bg-white border-0 pt-3">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <h6 class="fw-bold mb-0">
+              <i class="bi bi-list-check me-2 text-primary"></i>
+              <span data-i18n="gd_select_items_section">2. Select Items (Requisitions Primary / Product List Secondary)</span>
+            </h6>
+            <ul class="nav nav-pills nav-sm" id="gdSourceTabs" role="tablist">
+              <li class="nav-item" role="presentation">
+                <button class="nav-link active btn-sm py-1 px-3" id="gdSrcReqTab" data-bs-toggle="pill" data-bs-target="#gdSrcReqPane" type="button" role="tab">
+                  <i class="bi bi-file-earmark-text me-1"></i><span data-i18n="gd_src_req">From Requisitions (Primary)</span>
+                </button>
+              </li>
+              <li class="nav-item" role="presentation">
+                <button class="nav-link btn-sm py-1 px-3" id="gdSrcProdTab" data-bs-toggle="pill" data-bs-target="#gdSrcProdPane" type="button" role="tab" onclick="GuiaDespachoModule.ensureProductsLoaded()">
+                  <i class="bi bi-box-seam me-1"></i><span data-i18n="gd_src_prod">From Product List (Secondary)</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <div class="tab-content">
+
+            <!-- SOURCE A: REQUISITIONS (PRIMARY) -->
+            <div class="tab-pane fade show active" id="gdSrcReqPane" role="tabpanel">
+              <div class="row g-2 mb-3">
+                <div class="col-md-5">
+                  <input type="text" id="gdReqSearch" class="form-control form-control-sm" placeholder="Search REQ #, GEO, P/N, Description, Requester...">
+                </div>
+                <div class="col-md-3">
+                  <select id="gdReqSiteFilter" class="form-select form-select-sm">
+                    <option value="">All Sites / Faenas</option>
+                  </select>
+                </div>
+                <div class="col-md-2">
+                  <select id="gdReqStatusFilter" class="form-select form-select-sm">
+                    <option value="">All Statuses</option>
+                    <option value="Approved">Approved</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Partial">Partial</option>
+                    <option value="Quoted">Quoted</option>
+                  </select>
+                </div>
+                <div class="col-md-2 d-grid">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="GuiaDespachoModule.loadRequisitions()">
+                    <i class="bi bi-search me-1"></i><span data-i18n="btn_search">Search</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="row g-3">
+                <!-- Requisitions List -->
+                <div class="col-lg-5">
+                  <div class="border rounded-3" style="max-height: 360px; overflow-y: auto;">
+                    <table class="table table-hover table-sm mb-0 align-middle">
+                      <thead class="table-light sticky-top">
+                        <tr>
+                          <th>REQ #</th>
+                          <th>Site</th>
+                          <th>Date</th>
+                          <th>Status</th>
+                          <th class="text-end">Items</th>
+                        </tr>
+                      </thead>
+                      <tbody id="gdReqListBody">
+                        <tr><td colspan="5" class="text-center text-muted py-4">Loading requisitions...</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <!-- Selected Requisition Items -->
+                <div class="col-lg-7">
+                  <div class="border rounded-3 p-2 h-100 d-flex flex-column">
+                    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                      <div>
+                        <span class="fw-bold small" id="gdSelectedReqTitle">Select a Requisition on the left</span>
+                        <span class="text-muted small ms-2" id="gdSelectedReqMeta"></span>
+                      </div>
+                      <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-outline-primary btn-sm" id="gdBtnAddSelReq" disabled onclick="GuiaDespachoModule.addSelectedReqItems()">
+                          <i class="bi bi-plus-circle me-1"></i><span data-i18n="gd_add_selected">Add Selected</span>
+                        </button>
+                        <button type="button" class="btn btn-primary btn-sm" id="gdBtnAddAllReq" disabled onclick="GuiaDespachoModule.addAllReqItems()">
+                          <i class="bi bi-check2-all me-1"></i><span data-i18n="gd_add_all_req">Add All Items</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="table-responsive flex-grow-1" style="max-height: 300px; overflow-y: auto;">
+                      <table class="table table-sm table-hover mb-0 align-middle">
+                        <thead class="table-light sticky-top">
+                          <tr>
+                            <th style="width:32px;"><input type="checkbox" id="gdReqCheckAll" onchange="GuiaDespachoModule.toggleAllReqCheckboxes(this.checked)"></th>
+                            <th>GEO</th>
+                            <th>P/N</th>
+                            <th>Description</th>
+                            <th class="text-end">Req</th>
+                            <th class="text-end">Rem</th>
+                            <th style="width:85px;">Qty</th>
+                            <th>Unit</th>
+                            <th class="text-end">Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody id="gdReqItemsBody">
+                          <tr><td colspan="9" class="text-center text-muted py-4">Click a requisition row to view its items.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- SOURCE B: PRODUCT CATALOG (SECONDARY) -->
+            <div class="tab-pane fade" id="gdSrcProdPane" role="tabpanel">
+              <div class="row g-2 mb-3">
+                <div class="col-md-6">
+                  <input type="text" id="gdProdSearch" class="form-control form-control-sm" placeholder="Search Product by GEO, P/N, Description (EN/ES)...">
+                </div>
+                <div class="col-md-4">
+                  <select id="gdProdCategoryFilter" class="form-select form-select-sm">
+                    <option value="">All Categories</option>
+                  </select>
+                </div>
+                <div class="col-md-2 d-grid">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="GuiaDespachoModule.searchProducts(1)">
+                    <i class="bi bi-search me-1"></i><span data-i18n="btn_search">Search</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="border rounded-3" style="max-height: 340px; overflow-y: auto;">
+                <table class="table table-hover table-sm mb-0 align-middle">
+                  <thead class="table-light sticky-top">
+                    <tr>
+                      <th>GEO</th>
+                      <th>P/N</th>
+                      <th>Description</th>
+                      <th>Category</th>
+                      <th>Unit</th>
+                      <th class="text-end">Cost</th>
+                      <th style="width:90px;">Qty</th>
+                      <th style="width:90px;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="gdProdListBody">
+                    <tr><td colspan="8" class="text-center text-muted py-4">Enter a search term or click Search to browse products.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="d-flex justify-content-between align-items-center mt-2 small text-muted" id="gdProdPagination"></div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 3: Guia Line Items Cart (Max 60 Lines per Guia) -->
+      <div class="card shadow-sm border-0 rounded-4 mb-3">
+        <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <h6 class="fw-bold mb-0">
+              <i class="bi bi-cart-check me-2 text-primary"></i>
+              <span data-i18n="gd_cart_section">3. Guía Line Items (Detalle)</span>
+            </h6>
+            <span id="gdBatchCounterBadge" class="badge bg-primary">0 / 60 lines (0 Guías)</span>
+          </div>
+          <div class="d-flex align-items-center gap-3 flex-wrap">
+            <div class="form-check form-check-inline mb-0 small">
+              <input class="form-check-input" type="checkbox" id="gdMergeDuplicates">
+              <label class="form-check-label" for="gdMergeDuplicates" data-i18n="gd_merge_dups">Merge duplicate GEOs</label>
+            </div>
+            <div class="form-check form-check-inline mb-0 small">
+              <input class="form-check-input" type="checkbox" id="gdAutoObs" checked>
+              <label class="form-check-label" for="gdAutoObs" data-i18n="gd_auto_obs">Include GEO / P/N / REQ in Observación</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <!-- Multi-Guia >60 line warning -->
+          <div id="gdMultiGuiaBanner" class="alert alert-info py-2 small d-none mb-3">
+            <i class="bi bi-layers me-1"></i>
+            <span id="gdMultiGuiaText"></span>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle mb-0" id="gdCartTable">
+              <thead class="table-light">
+                <tr>
+                  <th style="width:45px;">#</th>
+                  <th style="width:110px;">Source</th>
+                  <th style="min-width:210px;">Descripción (max 80)</th>
+                  <th style="width:100px;">Id Interno Línea</th>
+                  <th style="width:90px;">Cantidad</th>
+                  <th style="width:130px;">Unidad</th>
+                  <th style="width:110px;">Precio</th>
+                  <th style="min-width:190px;">Observación</th>
+                  <th class="text-end" style="width:105px;">Subtotal</th>
+                  <th style="width:50px;"></th>
+                </tr>
+              </thead>
+              <tbody id="gdCartBody">
+                <tr>
+                  <td colspan="10" class="text-center text-muted py-4">
+                    No items selected yet. Add items from a Requisition or Product List above.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Summary & Primary Actions -->
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mt-3 pt-3 border-top">
+            <div class="d-flex gap-4 small">
+              <div><span class="text-muted">Neto:</span> <strong id="gdTotalNeto">$0</strong></div>
+              <div><span class="text-muted">IVA (19%):</span> <strong id="gdTotalIva">$0</strong></div>
+              <div><span class="text-muted">Total Est.:</span> <strong class="text-primary fs-6" id="gdTotalGross">$0</strong></div>
+            </div>
+
+            <div class="d-flex gap-2 flex-wrap">
+              <button type="button" class="btn btn-outline-danger btn-sm" onclick="GuiaDespachoModule.clearCart()">
+                <i class="bi bi-trash me-1"></i><span data-i18n="gd_btn_clear">Clear</span>
+              </button>
+              <button type="button" class="btn btn-outline-secondary btn-sm" onclick="GuiaDespachoModule.copyJsonPayload()">
+                <i class="bi bi-clipboard me-1"></i><span data-i18n="gd_btn_copy_json">Copy JSON</span>
+              </button>
+              <button type="button" class="btn btn-outline-primary btn-sm" onclick="GuiaDespachoModule.saveDraftOnly()">
+                <i class="bi bi-save me-1"></i><span data-i18n="gd_btn_save_draft">Save Draft</span>
+              </button>
+              <button type="button" class="btn btn-success fw-semibold px-4" id="gdSendBtn" onclick="GuiaDespachoModule.sendToInputDTE()">
+                <i class="bi bi-send-check me-1"></i><span data-i18n="gd_btn_send">Enviar a InputDTE</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 4: Post-Send "Save Guia No (Folio)" Prompt -->
+      <div id="gdPostSendCard" class="card border-success shadow-sm rounded-4 d-none mb-3">
+        <div class="card-header bg-success text-white rounded-top-4 d-flex justify-content-between align-items-center">
+          <h6 class="mb-0 fw-bold">
+            <i class="bi bi-bookmark-check me-2"></i>
+            <span data-i18n="gd_save_folio_title">Save InputSoft Guía No (Folio) for Future Reference</span>
+          </h6>
+          <button type="button" class="btn-close btn-close-white btn-sm" onclick="document.getElementById('gdPostSendCard').classList.add('d-none')"></button>
+        </div>
+        <div class="card-body">
+          <p class="small text-muted mb-2" data-i18n="gd_save_folio_hint">
+            Once you review and emit each Guía in InputSoft, enter the resulting Guía No (Folio) below to store it in RECON ERP:
+          </p>
+          <div id="gdPostSendBatches" class="d-flex flex-column gap-2"></div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ==================== TAB 2: GUIA HISTORY & FOLIOS ==================== -->
+    <div class="tab-pane fade" id="gdHistoryPane" role="tabpanel">
+      <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-header bg-white border-0 pt-3">
+          <div class="row g-2 align-items-center">
+            <div class="col-md-5">
+              <input type="text" id="gdHistSearch" class="form-control form-control-sm" placeholder="Search by Guía No, REQ #, GEO, RUT, Receptor...">
+            </div>
+            <div class="col-md-3">
+              <select id="gdHistStatusFilter" class="form-select form-select-sm">
+                <option value="">All Statuses</option>
+                <option value="pending_folio">Pending Guía No</option>
+                <option value="emitted">Emitted (Folio Saved)</option>
+                <option value="draft">Draft</option>
+              </select>
+            </div>
+            <div class="col-md-2 d-grid">
+              <button type="button" class="btn btn-primary btn-sm" onclick="GuiaDespachoModule.loadHistory()">
+                <i class="bi bi-search me-1"></i><span data-i18n="btn_search">Search</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="table-responsive">
+            <table class="table table-hover table-sm align-middle">
+              <thead class="table-light">
+                <tr>
+                  <th>ID</th>
+                  <th>Date</th>
+                  <th>Batch</th>
+                  <th>Guía No (Folio)</th>
+                  <th>REQ(s)</th>
+                  <th>Receptor</th>
+                  <th class="text-end">Lines</th>
+                  <th>Status</th>
+                  <th>Created By</th>
+                  <th class="text-end">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="gdHistoryBody">
+                <tr><td colspan="10" class="text-center text-muted py-4">Loading history...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ==================== MODAL: VIEW GUIA ITEMS ==================== -->
+<div class="modal fade" id="gdItemsModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="gdItemsModalTitle">Guía Details</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body" id="gdItemsModalBody"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: EXTENSION SETUP HELP ==================== -->
+<div class="modal fade" id="gdExtHelpModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-puzzle me-2 text-primary"></i>InputDTE Browser Extension Setup (Chrome / Edge)</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ol class="mb-3">
+          <li class="mb-2">Open <code>chrome://extensions</code> (Chrome) or <code>edge://extensions</code> (Microsoft Edge).</li>
+          <li class="mb-2">Enable <strong>Developer mode</strong> (toggle in top-right / left sidebar).</li>
+          <li class="mb-2">Click <strong>Load unpacked</strong> and select the folder <code>browser-extension/inputdte-bridge</code> from the project repository.</li>
+          <li class="mb-2">Pin the <strong>RECON InputDTE Bridge</strong> extension and reload this ERP tab.</li>
+        </ol>
+        <div class="alert alert-info small mb-0">
+          <strong>60-Line Batching Rule:</strong> If you select more than 60 items, the extension automatically fills 60 lines in InputSoft and pauses. After you emit that Guía and open a new blank Guía in InputSoft, click <strong>Resume Next Guía</strong> in the InputSoft overlay or extension popup, then save each returned <strong>Guía No</strong> in RECON ERP.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary btn-sm" onclick="GuiaDespachoModule.pingExtension()" data-bs-dismiss="modal">Re-check Connection</button>
+      </div>
+    </div>
+  </div>
+</div>

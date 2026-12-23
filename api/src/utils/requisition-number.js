@@ -1,3 +1,13 @@
+function resolveSiteSuffix(siteRow, fallback = '') {
+  if (!siteRow || typeof siteRow !== 'object') return fallback;
+  const candidates = [siteRow.suffix, siteRow.code, siteRow.site_id];
+  for (const value of candidates) {
+    const trimmed = String(value == null ? '' : value).trim();
+    if (trimmed) return trimmed;
+  }
+  return fallback;
+}
+
 function numberPart(value, fallback) {
   const normalized = String(value || '')
     .normalize('NFKD')
@@ -51,4 +61,4 @@ async function nextRequisitionNumber(db, siteSuffix, category) {
   return `REQ-${nextNumber}-${suffix}-${categoryPart}`;
 }
 
-module.exports = { nextRequisitionNumber };
+module.exports = { nextRequisitionNumber, resolveSiteSuffix };

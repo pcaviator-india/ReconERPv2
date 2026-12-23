@@ -5,7 +5,7 @@ const { v4: uuidv4 } = require('uuid');
 const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const path = require('path');
-const { nextRequisitionNumber } = require('../utils/requisition-number');
+const { nextRequisitionNumber, resolveSiteSuffix } = require('../utils/requisition-number');
 const {
   notifyQuoteEvent,
   notifyRequisitionEvent,
@@ -319,6 +319,740 @@ const exec = async (db, sql, params = []) => {
   const stmt = await db.prepare(sql);
   return stmt.bind(...params).run();
 };
+
+const PO_REMINDER_STATUS_FLOW = [
+  'Pending', 'Not Quoted', 'Quoted', 'Approved',
+  'Sent', 'Received', 'Despatched', 'Final Received'
+];
+
+function extractManagedFileId_(url) {
+  const s = String(url || '').trim();
+  const m = s.match(/\/files\/([^/?#]+)\/download/i);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+function normalizeDocDedupKey_(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  const managedId = extractManagedFileId_(raw);
+  if (managedId) return `file:${managedId}`;
+  const driveMatch = raw.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || raw.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (driveMatch) return `drive:${driveMatch[1]}`;
+  return `url:${raw.replace(/\/+$/, '')}`;
+}
+
+function classifyAttachmentKind_(name, mime) {
+  const m = String(mime || '').toLowerCase();
+  const n = String(name || '').toLowerCase();
+  if (m.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(n)) return 'image';
+  if (m.includes('pdf') || /\.pdf$/i.test(n)) return 'pdf';
+  return 'file';
+}
+
+async function resolvePoAttachmentInfo_(db, r2, url, fallbackName) {
+  const rawUrl = String(url || '').trim();
+  if (!rawUrl) return null;
+  const fileId = extractManagedFileId_(rawUrl);
+  if (fileId) {
+    const fileRow = await queryOne(
+      db,
+      'SELECT id, original_name, r2_key, content_type, size FROM files WHERE id = ? LIMIT 1',
+      [fileId]
+    );
+    if (!fileRow) {
+      return { ok: false, label: fallbackName || fileId, reason: 'File record not found.' };
+    }
+    const label = fileRow.original_name || fallbackName || fileId;
+    const mimeType = fileRow.content_type || 'application/octet-stream';
+    const kind = classifyAttachmentKind_(label, mimeType);
+    if (r2) {
+      const head = await r2.head(fileRow.r2_key);
+      if (!head) {
+        return { ok: false, label, reason: 'File missing from R2 storage.' };
+      }
+      let previewImg = '';
+      if (kind === 'image' && (head.size || fileRow.size || 0) <= 2 * 1024 * 1024) {
+        try {
+          const obj = await r2.get(fileRow.r2_key);
+          if (obj) {
+            const buf = Buffer.from(await obj.arrayBuffer());
+            previewImg = `data:${mimeType};base64,${buf.toString('base64')}`;
+          }
+        } catch (_) { /* optional thumbnail preview */ }
+      }
+      return {
+        ok: true,
+        url: rawUrl,
+        label,
+        kind,
+        openUrl: rawUrl,
+        mimeType,
+        sizeBytes: head.size || fileRow.size || 0,
+        etag: head.etag || '',
+        previewImg,
+      };
+    }
+    return {
+      ok: true,
+      url: rawUrl,
+      label,
+      kind,
+      openUrl: rawUrl,
+      mimeType,
+      sizeBytes: fileRow.size || 0,
+      etag: '',
+      previewImg: '',
+    };
+  }
+  return {
+    ok: true,
+    url: rawUrl,
+    label: fallbackName || rawUrl,
+    kind: classifyAttachmentKind_(rawUrl, ''),
+    openUrl: rawUrl,
+    mimeType: '',
+    sizeBytes: 0,
+    etag: '',
+    previewImg: '',
+  };
+}
+
+async function resolvePoGraphAttachments_(db, r2, manualAttachments, docEntries) {
+  const graphAttachments = [];
+  const attachmentFailures = [];
+  const manuals = Array.isArray(manualAttachments)
+    ? manualAttachments.filter((m) => m && m.contentBase64)
+    : (manualAttachments && manualAttachments.contentBase64 ? [manualAttachments] : []);
+  const entries = Array.isArray(docEntries) ? docEntries : [];
+  const seenContent = new Set();
+
+  for (const manual of manuals) {
+    const b64 = String(manual.contentBase64);
+    if (seenContent.has(b64)) continue;
+    seenContent.add(b64);
+    graphAttachments.push({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name: String(manual.name || 'quotation_attachment'),
+      contentType: String(manual.mimeType || 'application/octet-stream'),
+      contentBytes: b64,
+    });
+  }
+
+  const seenAttachmentKeys = new Set();
+  for (const entry of entries) {
+    const rawUrl = String((entry && entry.url) || '').trim();
+    const fallbackName = String((entry && entry.name) || 'quotation_attachment').trim();
+    if (!rawUrl) continue;
+
+    const fileId = extractManagedFileId_(rawUrl);
+    const dedupKey = normalizeDocDedupKey_(rawUrl);
+    if (seenAttachmentKeys.has(dedupKey)) continue;
+    seenAttachmentKeys.add(dedupKey);
+
+    if (fileId) {
+      const fileRow = await queryOne(
+        db,
+        'SELECT id, original_name, r2_key, content_type FROM files WHERE id = ? LIMIT 1',
+        [fileId]
+      );
+      const label = (fileRow && fileRow.original_name) || fallbackName || fileId;
+      if (!fileRow) {
+        if (!manuals.length) attachmentFailures.push({ label, reason: 'File record not found.' });
+        continue;
+      }
+      if (!r2) {
+        if (!manuals.length) attachmentFailures.push({ label, reason: 'R2 storage unavailable in local dev.' });
+        continue;
+      }
+      try {
+        const obj = await r2.get(fileRow.r2_key);
+        if (!obj) {
+          if (!manuals.length) attachmentFailures.push({ label, reason: 'File missing from R2 storage.' });
+          continue;
+        }
+        const buf = Buffer.from(await obj.arrayBuffer());
+        const b64 = buf.toString('base64');
+        if (seenContent.has(b64)) continue;
+        seenContent.add(b64);
+        graphAttachments.push({
+          '@odata.type': '#microsoft.graph.fileAttachment',
+          name: label,
+          contentType: fileRow.content_type || 'application/octet-stream',
+          contentBytes: b64,
+        });
+      } catch (err) {
+        if (!manuals.length) {
+          attachmentFailures.push({ label, reason: err && err.message ? err.message : 'Failed to read file.' });
+        }
+      }
+      continue;
+    }
+
+    if (/^https?:\/\//i.test(rawUrl)) {
+      try {
+        const resp = await fetch(rawUrl, { signal: AbortSignal.timeout(8000) });
+        if (!resp.ok) {
+          if (!manuals.length) attachmentFailures.push({ label: fallbackName || rawUrl, reason: `HTTP ${resp.status}` });
+        } else {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf.length > 10 * 1024 * 1024) {
+            if (!manuals.length) attachmentFailures.push({ label: fallbackName || rawUrl, reason: 'Attachment exceeds 10 MB.' });
+          } else {
+            const b64 = buf.toString('base64');
+            if (seenContent.has(b64)) continue;
+            seenContent.add(b64);
+            const ct = resp.headers.get('content-type') || 'application/octet-stream';
+            graphAttachments.push({
+              '@odata.type': '#microsoft.graph.fileAttachment',
+              name: fallbackName || 'quotation_attachment',
+              contentType: ct.split(';')[0].trim(),
+              contentBytes: b64,
+            });
+          }
+        }
+      } catch (err) {
+        if (!manuals.length) {
+          attachmentFailures.push({ label: fallbackName || rawUrl, reason: err && err.message ? err.message : 'Fetch failed.' });
+        }
+      }
+    }
+  }
+  return { graphAttachments, attachmentFailures };
+}
+
+async function buildPoReminderMail_(db, payload, authenticatedUser, r2, draftOnly) {
+  payload = payload || {};
+  const reqQuoteId = String(payload.quoteId || '').trim();
+  const reqOrderId = String(payload.orderId || '').trim();
+  const reqSupplier = String(payload.supplier || '').trim();
+  const reqCategory = String(payload.category || '').trim();
+  const reqQuoteIds = Array.from(new Set(
+    (Array.isArray(payload.quoteIds) ? payload.quoteIds : [])
+      .concat(reqQuoteId ? [reqQuoteId] : [])
+      .map((v) => String(v || '').trim())
+      .filter(Boolean)
+  ));
+  const reqQuoteDbIds = Array.from(new Set(
+    (Array.isArray(payload.quoteDbIds) ? payload.quoteDbIds : [])
+      .map((v) => String(v || '').trim())
+      .filter(Boolean)
+  ));
+  if (!reqQuoteIds.length && !reqQuoteDbIds.length && !reqOrderId) {
+    return { success: false, message: 'Missing quote reference.' };
+  }
+
+  const quoteRowsById = new Map();
+  const addQuoteRows = (rows) => {
+    (rows || []).forEach((r) => {
+      if (r && r.id && !quoteRowsById.has(r.id)) quoteRowsById.set(r.id, r);
+    });
+  };
+
+  if (reqQuoteDbIds.length || reqQuoteIds.length) {
+    const conds = [];
+    const params = [];
+    if (reqQuoteDbIds.length) {
+      conds.push(`q.id IN (${reqQuoteDbIds.map(() => '?').join(',')})`);
+      params.push(...reqQuoteDbIds);
+    }
+    if (reqQuoteIds.length) {
+      conds.push(`LOWER(TRIM(COALESCE(q.quote_no, ''))) IN (${reqQuoteIds.map(() => 'LOWER(?)').join(',')})`);
+      params.push(...reqQuoteIds);
+      conds.push(`q.id IN (${reqQuoteIds.map(() => '?').join(',')})`);
+      params.push(...reqQuoteIds);
+    }
+    const matched = await queryAll(db, `
+      SELECT q.*, r.requisition_no, r.site AS req_site, r.sub_area, r.sub_area_no,
+             r.requested_by, r.emails AS req_emails,
+             s.name AS supplier_name, s.email AS supplier_email
+      FROM quotes q
+      LEFT JOIN requisitions r
+        ON q.requisition_id = r.id OR q.requisition_id = r.requisition_no OR q.ref_id = r.requisition_no
+      LEFT JOIN suppliers s ON q.supplier_id = s.id
+      WHERE ${conds.join(' OR ')}
+      ORDER BY q.created_at ASC, q.id ASC
+    `, params);
+    addQuoteRows(matched);
+  }
+
+  if (reqOrderId && (reqSupplier || !quoteRowsById.size)) {
+    const orderRows = await queryAll(db, `
+      SELECT q.*, r.requisition_no, r.site AS req_site, r.sub_area, r.sub_area_no,
+             r.requested_by, r.emails AS req_emails,
+             s.name AS supplier_name, s.email AS supplier_email
+      FROM quotes q
+      LEFT JOIN requisitions r
+        ON q.requisition_id = r.id OR q.requisition_id = r.requisition_no OR q.ref_id = r.requisition_no
+      LEFT JOIN suppliers s ON q.supplier_id = s.id
+      WHERE TRIM(COALESCE(r.requisition_no, '')) = ?
+         OR TRIM(COALESCE(q.requisition_id, '')) = ?
+         OR TRIM(COALESCE(q.ref_id, '')) = ?
+      ORDER BY q.updated_at DESC, q.created_at DESC
+    `, [reqOrderId, reqOrderId, reqOrderId]);
+    if (reqSupplier) {
+      const supMatches = orderRows.filter((r) => {
+        const supOk = String(r.supplier_name || r.supplier || '').trim().toLowerCase() === reqSupplier.toLowerCase();
+        if (!supOk) return false;
+        if (reqCategory) {
+          const cat = String(r.category || '').trim().toUpperCase();
+          if (cat && cat !== reqCategory.toUpperCase()) return false;
+        }
+        return true;
+      });
+      addQuoteRows(supMatches);
+    } else if (!quoteRowsById.size && orderRows.length) {
+      addQuoteRows([orderRows[0]]);
+    }
+  }
+
+  const allQuoteRows = Array.from(quoteRowsById.values());
+  if (!allQuoteRows.length) {
+    return { success: false, message: 'Quote not found.' };
+  }
+
+  const nonDeletedQuotes = allQuoteRows.filter((qr) => String(qr.status || '').trim() !== 'Deleted');
+  const activeQuoteRows = nonDeletedQuotes.length ? nonDeletedQuotes : allQuoteRows;
+  const quoteRow = activeQuoteRows[activeQuoteRows.length - 1];
+  const activeQuoteDbIds = activeQuoteRows.map((qr) => qr.id);
+  const quoteNoByDbId = new Map(activeQuoteRows.map((qr) => [qr.id, String(qr.quote_no || qr.id || '').trim()]));
+  const quoteReqIdByDbId = new Map(activeQuoteRows.map((qr) => [qr.id, String(qr.requisition_id || '').trim()]));
+
+  const qPlaceholders = activeQuoteDbIds.map(() => '?').join(',');
+  const rawItems = await queryAll(db, `
+    SELECT qi.*,
+           COALESCE(NULLIF(qi.pn, ''), p.pn, '') AS resolved_pn,
+           COALESCE(NULLIF(qi.description_es, ''), p.description_es, qi.description_en, '') AS resolved_desc
+    FROM quote_items qi
+    LEFT JOIN products p ON p.geo = qi.geo
+    WHERE qi.quote_id IN (${qPlaceholders})
+    ORDER BY qi.id ASC
+  `, activeQuoteDbIds);
+
+  // Join requisition_items notes across any linked requisitions
+  const linkedReqIds = Array.from(new Set(activeQuoteRows.map((qr) => String(qr.requisition_id || '').trim()).filter(Boolean)));
+  const reqItemNotesMap = new Map();
+  if (linkedReqIds.length) {
+    const rPlaceholders = linkedReqIds.map(() => '?').join(',');
+    const riRows = await queryAll(db, `
+      SELECT requisition_id, geo, item_notes, supplier_notes, pn, description_es
+      FROM requisition_items
+      WHERE requisition_id IN (${rPlaceholders})
+    `, linkedReqIds);
+    riRows.forEach((ri) => {
+      const key = `${ri.requisition_id}|${String(ri.geo || '').trim().toUpperCase()}`;
+      if (!reqItemNotesMap.has(key)) reqItemNotesMap.set(key, ri);
+    });
+  }
+
+  const allItems = rawItems.map((it) => {
+    const reqId = quoteReqIdByDbId.get(it.quote_id) || '';
+    const ri = reqItemNotesMap.get(`${reqId}|${String(it.geo || '').trim().toUpperCase()}`);
+    return {
+      ...it,
+      resolved_pn: it.resolved_pn || (ri && ri.pn) || '',
+      resolved_desc: it.resolved_desc || (ri && ri.description_es) || '',
+      req_item_notes: (ri && ri.item_notes) || '',
+      req_supplier_notes: (ri && ri.supplier_notes) || '',
+    };
+  });
+
+  // Dominant status guard: must be Approved
+  let bestIdx = -1;
+  let bestStatus = 'Pending';
+  let deletedCount = 0;
+  const statusPool = allItems.length
+    ? allItems.map((it) => it.status || quoteRow.status || 'Pending')
+    : activeQuoteRows.map((qr) => qr.status || 'Pending');
+  statusPool.forEach((rawStatus) => {
+    const s = String(rawStatus || '').trim();
+    const norm = PO_REMINDER_STATUS_FLOW.includes(s) ? s : (s === 'Deleted' ? 'Deleted' : 'Pending');
+    if (norm === 'Deleted') { deletedCount++; return; }
+    const idx = PO_REMINDER_STATUS_FLOW.indexOf(norm);
+    if (idx > bestIdx) { bestIdx = idx; bestStatus = norm; }
+  });
+  if (bestIdx === -1 && deletedCount > 0) bestStatus = 'Deleted';
+  if (bestStatus !== 'Approved') {
+    return {
+      success: false,
+      message: `Status guard: quote is not in Approved status (current: ${bestStatus}).`,
+      dominantStatus: bestStatus,
+    };
+  }
+
+  const items = allItems.filter((it) => String(it.status || '').trim() !== 'Deleted');
+  const uniqueQuoteIds = Array.from(new Set(
+    activeQuoteRows.map((qr) => String(qr.quote_no || qr.id || '').trim()).filter(Boolean)
+  ));
+  const quoteId = String(quoteRow.quote_no || reqQuoteId || quoteRow.id || '').trim();
+  const quoteIdDisplay = uniqueQuoteIds.length > 1 ? uniqueQuoteIds.join(', ') : quoteId;
+  const orderId = String(quoteRow.requisition_no || reqOrderId || quoteRow.ref_id || '').trim();
+  const supplierName = String(quoteRow.supplier_name || quoteRow.supplier || reqSupplier || '').trim();
+  const siteName = String(quoteRow.req_site || quoteRow.site || '').trim();
+  const categoryName = String(quoteRow.category || (items[0] && items[0].category) || reqCategory || '').trim();
+  const subAreaName = String(quoteRow.sub_area || '').trim();
+  const subAreaNo = String(quoteRow.sub_area_no || '').trim();
+  const supplierEmailLower = String(quoteRow.supplier_email || '').trim().toLowerCase();
+
+  // Internal recipients: quote.emails / comprador / requisition.emails, excluding supplier email
+  const candidateEmails = parseEmails(
+    activeQuoteRows
+      .flatMap((qr) => [qr.emails, qr.comprador, qr.req_emails])
+      .filter(Boolean)
+      .join(',')
+  );
+  const internalEmails = candidateEmails.filter((em) => em.toLowerCase() !== supplierEmailLower);
+  const toEmail = internalEmails.join(', ');
+
+  let requesterName = String(quoteRow.requested_by || '').trim();
+  if (requesterName) {
+    const reqUser = await queryOne(
+      db,
+      'SELECT name FROM users WHERE LOWER(user_id) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1',
+      [requesterName, requesterName]
+    );
+    if (reqUser && reqUser.name) requesterName = String(reqUser.name).trim();
+  }
+
+  const senderEmail = String(
+    (authenticatedUser && authenticatedUser.email) || payload.currentUserEmail || ''
+  ).trim();
+
+  let approvedByEmail = String(quoteRow.last_modified_by || '').trim();
+  if (!approvedByEmail) {
+    const logRow = await queryOne(
+      db,
+      'SELECT editor_email FROM quote_logs WHERE quote_id = ? OR order_id = ? ORDER BY id DESC LIMIT 1',
+      [quoteId, orderId]
+    );
+    if (logRow && logRow.editor_email) approvedByEmail = String(logRow.editor_email).trim();
+  }
+  if (!approvedByEmail) approvedByEmail = senderEmail;
+
+  let approvedByName = approvedByEmail;
+  if (approvedByEmail) {
+    const appUser = await queryOne(
+      db,
+      'SELECT name, email FROM users WHERE LOWER(email) = LOWER(?) OR LOWER(user_id) = LOWER(?) LIMIT 1',
+      [approvedByEmail, approvedByEmail]
+    );
+    if (appUser) {
+      if (appUser.name) approvedByName = String(appUser.name).trim();
+      if (appUser.email) approvedByEmail = String(appUser.email).trim();
+    }
+  }
+
+  let totalNet = 0;
+  const freightByQuoteId = new Map();
+  const noteCellStyle = 'padding:6px 8px;border:1px solid #ddd;max-width:220px;word-wrap:break-word;overflow-wrap:break-word;';
+  const trHtml = items.map((it) => {
+    const geo = String(it.geo || '').trim();
+    const pn = String(it.resolved_pn || it.pn || '').trim();
+    const desc = String(it.resolved_desc || it.description_es || it.description_en || '').trim();
+    const quotedQty = Number(it.quantity || 0) || 0;
+    const approvedQty = Number(it.approved_qty) > 0 ? Number(it.approved_qty) : quotedQty;
+    const status = String(it.status || quoteRow.status || 'Approved').trim();
+    const isFrozen = ['Approved', 'Sent', 'Received', 'Despatched', 'Final Received', 'Deleted'].includes(status);
+    const qty = isFrozen ? approvedQty : quotedQty;
+    const reduced = isFrozen && approvedQty !== quotedQty;
+    const qtyHtml = `${qty}${reduced ? `<br><span style='color:#a06a00;font-size:.85em;'>(${quotedQty} cotizado)</span>` : ''}`;
+    const price = Number(it.unit_price || 0) || 0;
+    const discPct = Math.min(100, Math.max(0, Number(it.discount_pct || 0) || 0));
+    const netUnit = price > 0 ? Math.round(price * (1 - discPct / 100) * 100) / 100 : 0;
+    const lineTotal = price > 0 ? Math.round(netUnit * qty * 100) / 100 : (Number(it.total_price || 0) || 0);
+    if (!freightByQuoteId.has(it.quote_id) && Number(it.freight || 0) > 0) {
+      freightByQuoteId.set(it.quote_id, Number(it.freight) || 0);
+    }
+    totalNet += lineTotal;
+    const itemNotesHtml = escapeEmailHtml(it.req_item_notes || '').replace(/\r?\n/g, '<br>') || '&mdash;';
+    const suppNotesHtml = escapeEmailHtml(it.req_supplier_notes || '').replace(/\r?\n/g, '<br>') || '&mdash;';
+    return (
+      '<tr>' +
+      `<td style='padding:6px 8px;border:1px solid #ddd;'>${escapeEmailHtml(geo)}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;'>${escapeEmailHtml(pn)}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;'>${escapeEmailHtml(desc)}</td>` +
+      `<td style='${noteCellStyle}'>${itemNotesHtml}</td>` +
+      `<td style='${noteCellStyle}'>${suppNotesHtml}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>${qtyHtml}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>${price.toFixed(2)}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>${lineTotal.toFixed(2)}</td>` +
+      `<td style='padding:6px 8px;border:1px solid #ddd;'>${escapeEmailHtml(status)}</td>` +
+      '</tr>'
+    );
+  }).join('');
+
+  let quoteFreight = 0;
+  activeQuoteRows.forEach((qr) => {
+    const f = freightByQuoteId.has(qr.id) ? freightByQuoteId.get(qr.id) : (Number(qr.freight || 0) || 0);
+    quoteFreight += f;
+  });
+  totalNet = Math.round((totalNet + quoteFreight) * 100) / 100;
+
+  // Collect ALL unique supplier quote documents across all active items and all matched quote rows
+  const docEntries = [];
+  const seenDocKeys = new Set();
+  const addDocUrl = async (rawVal, refQuoteNo) => {
+    const parts = String(rawVal || '')
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const u of parts) {
+      const fId = extractManagedFileId_(u);
+      const dedupKey = normalizeDocDedupKey_(u);
+      if (seenDocKeys.has(dedupKey)) continue;
+      seenDocKeys.add(dedupKey);
+      const baseRef = String(refQuoteNo || quoteId || orderId).replace(/[^A-Za-z0-9_-]/g, '_');
+      let fileName = `Cotizacion_${baseRef}_adjunto${docEntries.length ? '_' + (docEntries.length + 1) : ''}`;
+      if (fId) {
+        const fRow = await queryOne(db, 'SELECT original_name, size FROM files WHERE id = ? LIMIT 1', [fId]);
+        if (fRow) {
+          if (fRow.original_name) fileName = String(fRow.original_name).trim();
+          const sz = Number(fRow.size) || 0;
+          if (fRow.original_name && sz > 0) {
+            const sigKey = `namesize:${String(fRow.original_name).trim().toLowerCase()}|${sz}`;
+            if (seenDocKeys.has(sigKey)) continue;
+            seenDocKeys.add(sigKey);
+          }
+        }
+      }
+      docEntries.push({ url: u, name: fileName });
+    }
+  };
+
+  for (const it of items) {
+    if (it.quoted_doc_url) {
+      await addDocUrl(it.quoted_doc_url, quoteNoByDbId.get(it.quote_id) || quoteId);
+    }
+  }
+  for (const qr of activeQuoteRows) {
+    if (qr.quoted_doc_url) {
+      await addDocUrl(qr.quoted_doc_url, qr.quote_no || qr.id || quoteId);
+    }
+  }
+
+  const pdfUrl = String(
+    (activeQuoteRows.find((qr) => qr.pdf_url) || {}).pdf_url || ''
+  ).trim();
+  const primaryDocUrl = (docEntries[0] && docEntries[0].url) || pdfUrl;
+  const primaryDocName = (docEntries[0] && docEntries[0].name) || `Cotizacion_${String(quoteId || orderId).replace(/[^A-Za-z0-9_-]/g, '_')}_adjunto`;
+
+  const dash = (v) => (v ? escapeEmailHtml(v) : '-');
+  const headerCells = ['GEO', 'P/N', 'Descripción', 'Notas', 'Notas Proveedor', 'Cant.', 'Precio Unit.', 'Total', 'Estado']
+    .map((h, i) => `<th style="padding:6px 8px;border:1px solid #ddd;${(i === 3 || i === 4) ? 'max-width:220px;word-wrap:break-word;' : ''}">${h}</th>`)
+    .join('');
+
+  const attachmentsBodyHtml = docEntries.length
+    ? docEntries
+        .map((d) => `<p style="margin: 2px 0 0 0; font-size: 12px; color: #666;">• Documento de cotización del proveedor: ${escapeEmailHtml(d.name)}</p>`)
+        .join('')
+    : (pdfUrl
+        ? `<p style="margin: 2px 0 0 0; font-size: 12px; color: #666;">• Documento de cotización del proveedor: ${escapeEmailHtml(primaryDocName)}</p>`
+        : '<p style="margin: 2px 0 0 0; font-size: 12px; color: #a06a00;">• No se encontró un documento de cotización adjunto para esta cotización.</p>');
+
+  const emailBody =
+    '<div style="font-family: Arial, sans-serif; color: #333; max-width: 700px;">' +
+    '<p style="margin: 0 0 10px 0;">Estimados,</p>' +
+    '<p style="margin: 0 0 8px 0;">Junto con saludar, por favor apoyo para la generación de la OC correspondiente a la ' +
+    `cotización "${dash(quoteIdDisplay)}", de "${dash(supplierName)}", la cual ha sido aprobada por "${dash(approvedByName)}".</p>` +
+    `<p style="margin: 0 0 12px 0;">Solicitado por "${dash(requesterName)}"</p>` +
+    `<p style="margin: 0 0 2px 0;"><strong>Quote ID:</strong> ${dash(quoteIdDisplay)}</p>` +
+    `<p style="margin: 0 0 2px 0;"><strong>Req ID:</strong> ${dash(orderId)}</p>` +
+    `<p style="margin: 0 0 2px 0;"><strong>Sub Area:</strong> ${dash(subAreaName)}${subAreaNo ? ` (${escapeEmailHtml(subAreaNo)})` : ''}</p>` +
+    `<p style="margin: 0 0 2px 0;"><strong>Proveedor:</strong> ${dash(supplierName)}</p>` +
+    `<p style="margin: 0 0 2px 0;"><strong>Faena:</strong> ${dash(siteName)}</p>` +
+    `<p style="margin: 0 0 12px 0;"><strong>Categoria:</strong> ${dash(categoryName)}</p>` +
+    `<p style="margin: 12px 0 6px 0;"><strong>Lista Productos (${items.length} posiciones):</strong></p>` +
+    '<table style="border-collapse:collapse;font-size:13px;" width="100%"><thead><tr style="background:#0b4f8a;color:#fff;">' +
+    `${headerCells}</tr></thead><tbody>${trHtml}</tbody>` +
+    `<tfoot><tr><td colspan="8" style="padding:6px 8px;border:1px solid #ddd;text-align:right;">Total Neto: <strong>${totalNet.toFixed(2)}</strong></td><td style="border:1px solid #ddd;"></td></tr></tfoot></table>` +
+    '<p style="margin-top: 14px; font-size: 12px; color: #666;"><strong>Adjuntos:</strong></p>' +
+    attachmentsBodyHtml +
+    '</div>';
+
+  const mail = {
+    type: 'PoReminder',
+    refId: quoteId || orderId,
+    to: payload.to ? String(payload.to) : toEmail,
+    cc: payload.cc ? String(payload.cc) : '',
+    subject: payload.subject ? String(payload.subject) : `Recordatorio creación OC: ${quoteIdDisplay || orderId}${supplierName ? ' - ' + supplierName : ''}`,
+    body: payload.body ? String(payload.body) : emailBody,
+    replyTo: 'noreply@recon.cl',
+    senderEmail,
+    fallbackProvider: String(payload.fallbackProvider || ''),
+    attachments: docEntries.map((d) => ({ url: d.url, name: d.name })),
+  };
+
+  const meta = {
+    quoteId,
+    quoteIds: uniqueQuoteIds,
+    quoteDbIds: activeQuoteDbIds,
+    orderId,
+    supplierName,
+    siteName,
+    categoryName,
+    subAreaName,
+    subAreaNo,
+    requesterName,
+    approvedByName,
+    approvedByEmail,
+    senderEmail,
+    hasDoc: Boolean(primaryDocUrl),
+    docUrl: primaryDocUrl,
+    docUrls: docEntries.map((d) => d.url),
+    docFileName: primaryDocName,
+    pdfUrl,
+    rowCount: items.length,
+    totalNet,
+    toEmail,
+    attachments: [],
+  };
+
+  if (draftOnly) {
+    const seenEtags = new Set();
+    for (const d of docEntries) {
+      const attInfo = await resolvePoAttachmentInfo_(db, r2, d.url, d.name);
+      if (!attInfo) continue;
+      if (attInfo.ok && attInfo.etag) {
+        if (seenEtags.has(attInfo.etag)) continue;
+        seenEtags.add(attInfo.etag);
+      }
+      meta.attachments.push(attInfo);
+    }
+    return { success: true, mail, meta };
+  }
+
+  // Dispatch via Microsoft Graph
+  const sender = String((authenticatedUser && authenticatedUser.email) || payload.currentUserEmail || '').trim().toLowerCase();
+  if (!sender || !/@recondrilling\.com$/i.test(sender)) {
+    return {
+      success: false,
+      emailSent: false,
+      message: 'Email was not sent: the logged-in user must have a recondrilling.com email address.',
+    };
+  }
+  const token = await getGraphAccessToken();
+  if (!token) {
+    return {
+      success: false,
+      emailSent: false,
+      message: 'Microsoft Graph credentials are not configured.',
+    };
+  }
+
+  const toList = parseEmails(mail.to);
+  const ccList = parseEmails(mail.cc);
+  if (!toList.length) {
+    return {
+      success: false,
+      emailSent: false,
+      message: 'To: is empty — add at least one recipient.',
+    };
+  }
+
+  const manualInput = Array.isArray(payload.manualAttachments) && payload.manualAttachments.length
+    ? payload.manualAttachments
+    : payload.manualAttachment;
+
+  let sendDocEntries = docEntries;
+  if (payload.filterAttachments) {
+    const allowedSet = new Set(
+      (Array.isArray(payload.includedDocUrls) ? payload.includedDocUrls : [])
+        .map((u) => normalizeDocDedupKey_(u))
+        .filter(Boolean)
+    );
+    sendDocEntries = docEntries.filter((d) => allowedSet.has(normalizeDocDedupKey_(d.url)));
+  }
+
+  const { graphAttachments, attachmentFailures } = await resolvePoGraphAttachments_(
+    db,
+    r2,
+    manualInput,
+    sendDocEntries
+  );
+
+  const logoRow = await queryOne(db, "SELECT value FROM config WHERE key = 'company_logo' LIMIT 1");
+  const logoUrl = logoRow ? String(logoRow.value || '').trim() : '';
+  const finalBody = mail.body + (logoUrl ? `<div style="margin-top:16px;text-align:center;"><img src="${escapeEmailHtml(logoUrl)}" style="max-height:50px;max-width:160px;" alt="Company Logo"></div>` : '');
+
+  const graphMessage = {
+    subject: mail.subject,
+    body: { contentType: 'HTML', content: finalBody },
+    toRecipients: toList.map((address) => ({ emailAddress: { address } })),
+    ccRecipients: ccList.map((address) => ({ emailAddress: { address } })),
+  };
+  if (graphAttachments.length > 0) {
+    graphMessage.attachments = graphAttachments;
+  }
+
+  const response = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(sender)}/sendMail`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: graphMessage,
+      saveToSentItems: true,
+    }),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text();
+    return {
+      success: false,
+      emailSent: false,
+      message: `Graph send failed (${response.status}): ${detail.slice(0, 300)}`,
+    };
+  }
+
+  return {
+    success: true,
+    emailSent: true,
+    service: 'Microsoft Graph',
+    to: toList.join(', '),
+    attachmentFailures,
+  };
+}
+
+async function resolveReqCreateAccess_(db, user) {
+  const role = String((user && user.role) || '').trim().toLowerCase();
+  const userSite = String((user && user.site) || '').trim();
+  const isAdminOrGm = role === 'admin' || role === 'administrator' || role.includes('admin') || role === 'gm';
+
+  if (isAdminOrGm) {
+    return { canView: true, canEdit: true, allSites: true, userSite };
+  }
+
+  const lookupRole = role === 'operator' ? 'user' : role;
+  try {
+    const perm = await queryOne(
+      db,
+      'SELECT can_view, can_edit, site_scope FROM role_permissions WHERE role_id = ? AND module_key = ? LIMIT 1',
+      [lookupRole, 'req_create']
+    );
+    if (perm) {
+      return {
+        canView: Boolean(perm.can_view),
+        canEdit: Boolean(perm.can_edit),
+        allSites: String(perm.site_scope || '').toLowerCase() === 'all',
+        userSite,
+      };
+    }
+  } catch (err) {
+    console.warn('[resolveReqCreateAccess_] Permission lookup fallback:', err.message);
+  }
+
+  if (role === 'driver') {
+    return { canView: false, canEdit: false, allSites: false, userSite };
+  }
+  const elevated = role === 'manager' || role === 'office';
+  return { canView: true, canEdit: true, allSites: elevated, userSite };
+}
+
+function siteMatchesUser_(userSite, candidates) {
+  const target = String(userSite || '').trim().toLowerCase();
+  if (!target) return false;
+  return (candidates || []).some((c) => String(c || '').trim().toLowerCase() === target);
+}
 
 /**
  * POST /api/v1/legacy/:fn  { args: [...] }
@@ -1164,6 +1898,21 @@ const IMPLEMENTED = {
     const [siteName, categoryName, subAreaName] = args;
     const sName = String(siteName || '').trim();
 
+    // Suffix lookup from site (suffix -> code -> site_id).
+    const site = sName
+      ? await queryOne(db, `
+          SELECT site_id, code, suffix
+          FROM sites
+          WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))
+             OR LOWER(TRIM(site_id)) = LOWER(TRIM(?))
+             OR LOWER(TRIM(code)) = LOWER(TRIM(?))
+             OR LOWER(TRIM(suffix)) = LOWER(TRIM(?))
+          ORDER BY active DESC, id ASC
+          LIMIT 1
+        `, [sName, sName, sName, sName])
+      : null;
+    const suffix = resolveSiteSuffix(site, 'REQ');
+
     // SubArea routing override: when a SubArea is given, its emails replace
     // the category-based recipients.
     const subAreaRequested = String(subAreaName || '').trim();
@@ -1176,15 +1925,11 @@ const IMPLEMENTED = {
         const emails = String(sa.email).split(/[,;]/).map((e) => e.trim()).filter(Boolean);
         return {
           emails: emails.length ? emails.join(', ') : 'procurement@yourcompany.com',
-          suffix: sa.suffix || 'REQ',
+          suffix: suffix !== 'REQ' ? suffix : (sa.suffix || 'REQ'),
           matchedUsers: emails
         };
       }
     }
-
-    // Suffix lookup from the site code.
-    const site = await queryOne(db, `SELECT code FROM sites WHERE LOWER(name) = LOWER(?) LIMIT 1`, [sName]);
-    const suffix = (site && site.code) || 'REQ';
 
     // Accepted categories: empty/General means only General-ish categories.
     const GENERAL_CATEGORIES = ['general', 'generica', 'generico', 'sin categoria', 'sin cat', 'uncategorized', 'varios'];
@@ -1377,11 +2122,18 @@ const IMPLEMENTED = {
     return { entries: filtered, total: filtered.length };
   },
 
-  // QuoteMgmtGS.getPoReminderDraft â€” latest quote for a requisition (reminder draft).
-  getPoReminderDraft: async (db, args) => {
-    const orderId = String(args[0] || '').trim();
-    if (!orderId) return null;
-    return queryOne(db, `SELECT q.id, q.quote_no, q.requisition_id, q.supplier_id, q.status, q.total, q.pdf_url, q.created_at FROM quotes q WHERE q.requisition_id = ? ORDER BY q.created_at DESC LIMIT 1`, [orderId]) || null;
+  // QuoteMgmtGS.getPoReminderDraft — build PO creation reminder draft for Approved quote.
+  getPoReminderDraft: async (db, args, authenticatedUser, r2) => {
+    const raw = args[0];
+    const payload = (raw && typeof raw === 'object') ? raw : { orderId: String(raw || '').trim() };
+    return buildPoReminderMail_(db, payload, authenticatedUser, r2, true);
+  },
+
+  // QuoteMgmtGS.sendPoReminderEmail — dispatch PO creation reminder email via Microsoft Graph.
+  sendPoReminderEmail: async (db, args, authenticatedUser, r2) => {
+    const raw = args[0];
+    const payload = (raw && typeof raw === 'object') ? raw : { orderId: String(raw || '').trim() };
+    return buildPoReminderMail_(db, payload, authenticatedUser, r2, false);
   },
 
   // CÃ³digo.js.getUserSignature â€” HTML signature block for a user email.
@@ -1585,8 +2337,8 @@ const IMPLEMENTED = {
 
   // CÃ³digo.js.getAutoSelectedSite â€” default active site.
   getAutoSelectedSite: async (db) => {
-    const r = await queryOne(db, `SELECT name, code FROM sites WHERE active = 1 ORDER BY name LIMIT 1`);
-    return r ? { name: r.name, code: r.code } : null;
+    const r = await queryOne(db, `SELECT name, site_id, code, suffix FROM sites WHERE active = 1 ORDER BY name LIMIT 1`);
+    return r ? { name: r.name, code: resolveSiteSuffix(r, '') } : null;
   },
 
   // ControlCombustibleGS.saveFuelEntry â€” record a fuel consumption entry.
@@ -2375,12 +3127,21 @@ const IMPLEMENTED = {
           : (shipment.to || '');
         const site = String(shipment.site || '').trim();
         const siteRow = site
-          ? await queryOne(db, 'SELECT id, name, code FROM sites WHERE lower(name) = lower(?) OR lower(site_id) = lower(?) LIMIT 1', [site, site])
+          ? await queryOne(db, `
+              SELECT id, name, site_id, code, suffix
+              FROM sites
+              WHERE lower(trim(name)) = lower(trim(?))
+                 OR lower(trim(site_id)) = lower(trim(?))
+                 OR lower(trim(code)) = lower(trim(?))
+                 OR lower(trim(suffix)) = lower(trim(?))
+              ORDER BY active DESC, id ASC
+              LIMIT 1
+            `, [site, site, site, site])
           : null;
         const requisitionId = uuidv4();
         const requisitionNo = await nextRequisitionNumber(
           db,
-          siteRow ? siteRow.code : '',
+          resolveSiteSuffix(siteRow),
           shipment.category || 'General'
         );
 
@@ -2736,15 +3497,27 @@ const IMPLEMENTED = {
     };
   },
 
-  // Delete draft requisitions.
-  // Delete draft requisitions.
-  deleteDraftRows: async (db, args) => {
+  // Delete draft requisitions (permission & site-scope enforced).
+  deleteDraftRows: async (db, args, user) => {
+    const access = await resolveReqCreateAccess_(db, user);
+    if (!access.canEdit) {
+      return { success: false, message: 'Permission denied: you do not have permission to delete drafts.' };
+    }
     const raw = args[0];
     const ids = Array.isArray(raw) ? raw : (raw ? [raw] : []);
     let count = 0;
     for (const id of ids) {
-      const draft = await queryOne(db, `SELECT id FROM requisitions WHERE (id = ? OR requisition_no = ?) AND status = 'draft'`, [id, id]);
+      const draft = await queryOne(db, `
+        SELECT r.id, r.site, s.name AS site_name, s.site_id AS site_code_id, s.code AS site_code
+        FROM requisitions r
+        LEFT JOIN sites s ON s.id = r.site_id
+        WHERE (r.id = ? OR r.requisition_no = ?)
+          AND (r.status = 'draft' OR r.requisition_no LIKE 'DRAFT-%')
+      `, [id, id]);
       if (draft) {
+        if (!access.allSites && !siteMatchesUser_(access.userSite, [draft.site, draft.site_name, draft.site_code_id, draft.site_code])) {
+          return { success: false, message: 'Permission denied: you can only delete drafts for your assigned site.' };
+        }
         await exec(db, `DELETE FROM requisition_items WHERE requisition_id = ?`, [draft.id]);
         await exec(db, `DELETE FROM requisitions WHERE id = ?`, [draft.id]);
         count++;
@@ -2753,9 +3526,28 @@ const IMPLEMENTED = {
     return { success: true, count };
   },
 
-  // Get draft requisitions.
-  // Get draft requisitions in the shape CreateReqJS expects.
-  getDrafts: async (db) => {
+  // Get draft requisitions in the shape CreateReqJS expects (permission & site-scope enforced).
+  getDrafts: async (db, args, user) => {
+    const access = await resolveReqCreateAccess_(db, user);
+    if (!access.canView) {
+      return [];
+    }
+    if (!access.allSites && !access.userSite) {
+      return [];
+    }
+
+    const siteWhere = !access.allSites
+      ? `AND (
+           LOWER(TRIM(COALESCE(r.site, ''))) = LOWER(TRIM(?))
+           OR LOWER(TRIM(COALESCE(s.name, ''))) = LOWER(TRIM(?))
+           OR LOWER(TRIM(COALESCE(s.site_id, ''))) = LOWER(TRIM(?))
+           OR LOWER(TRIM(COALESCE(s.code, ''))) = LOWER(TRIM(?))
+         )`
+      : '';
+    const params = !access.allSites
+      ? [access.userSite, access.userSite, access.userSite, access.userSite]
+      : [];
+
     const rows = await queryAll(db, `
       SELECT r.id AS draft_id, r.requisition_no, r.site, r.requested_by,
              r.notes, r.created_at, r.updated_at, r.category, r.sub_area, r.sub_area_no,
@@ -2769,8 +3561,9 @@ const IMPLEMENTED = {
       LEFT JOIN requisition_items ri ON ri.requisition_id = r.id
       LEFT JOIN products p ON p.id = ri.product_id
       WHERE (r.status = 'draft' OR r.requisition_no LIKE 'DRAFT-%')
+      ${siteWhere}
       ORDER BY COALESCE(NULLIF(r.updated_at, ''), r.created_at) DESC, r.created_at DESC, ri.id ASC
-    `);
+    `, params);
 
     const draftsById = new Map();
     for (const row of rows) {
@@ -2915,8 +3708,12 @@ const IMPLEMENTED = {
   // Re-saving the same requisition_no updates the existing draft.
 
 
-  // CreateReqGS.saveDraft(shipments) â€” save draft requisition(s).
-  saveDraft: async (db, args) => {
+  // CreateReqGS.saveDraft(shipments) — save draft requisition(s).
+  saveDraft: async (db, args, user) => {
+    const access = await resolveReqCreateAccess_(db, user);
+    if (!access.canEdit) {
+      return { success: false, message: 'Permission denied: you do not have permission to save drafts.' };
+    }
     const raw = args[0];
     const shipments = Array.isArray(raw) ? raw : (raw ? [raw] : []);
     if (!shipments.length) return { success: false, message: 'No shipments provided' };
@@ -2931,12 +3728,25 @@ const IMPLEMENTED = {
 
       const site = String(shipment.site || '').trim();
       const siteRow = site
-        ? await queryOne(db, 'SELECT id, name FROM sites WHERE lower(name) = lower(?) OR lower(site_id) = lower(?) LIMIT 1', [site, site])
+        ? await queryOne(db, 'SELECT id, name, site_id, code FROM sites WHERE lower(name) = lower(?) OR lower(site_id) = lower(?) OR lower(code) = lower(?) LIMIT 1', [site, site, site])
         : null;
 
+      if (!access.allSites && !siteMatchesUser_(access.userSite, [site, siteRow && siteRow.name, siteRow && siteRow.site_id, siteRow && siteRow.code])) {
+        return { success: false, message: 'Permission denied: you can only save drafts for your assigned site.' };
+      }
+
       let reqId = shipment.id;
-      const existing = await queryOne(db, 'SELECT id FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [draftId, reqId || '']);
+      const existing = await queryOne(db, `
+        SELECT r.id, r.site, s.name AS site_name, s.site_id AS site_code_id, s.code AS site_code
+        FROM requisitions r
+        LEFT JOIN sites s ON s.id = r.site_id
+        WHERE r.requisition_no = ? OR r.id = ?
+        LIMIT 1
+      `, [draftId, reqId || '']);
       if (existing) {
+        if (!access.allSites && !siteMatchesUser_(access.userSite, [existing.site, existing.site_name, existing.site_code_id, existing.site_code])) {
+          return { success: false, message: 'Permission denied: you can only update drafts for your assigned site.' };
+        }
         reqId = existing.id;
         await exec(db, `
           UPDATE requisitions
@@ -3751,25 +4561,25 @@ const IMPLEMENTED = {
   // Recreates CÃ³digo.js.getSiteData(): [{name, email, suffix}].
   getSiteData: async (db) => {
     const rows = await queryAll(db, `
-      SELECT name, code AS suffix FROM sites
+      SELECT name, email, site_id, code, suffix FROM sites
       WHERE active = 1 AND name IS NOT NULL AND TRIM(name) != ''
       ORDER BY name
     `);
     return rows.map((r) => ({
       name: String(r.name || '').trim(),
-      email: '',
-      suffix: String(r.suffix || '').trim()
+      email: String(r.email || '').trim(),
+      suffix: resolveSiteSuffix(r, '')
     }));
   },
 
-  // Recreates CÃ³digo.js.getValidationData(): the reference "mega" object.
+  // Recreates Código.js.getValidationData(): the reference "mega" object.
   getValidationData: async (db) => {
     const [categories, subCategories, brands, suppliers, sites, currencies, subAreas] = await Promise.all([
       queryAll(db, `SELECT name FROM categories WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT sc.name, c.name AS parent FROM sub_categories sc LEFT JOIN categories c ON c.id = sc.category_id WHERE sc.active = 1 ORDER BY sc.name`),
       queryAll(db, `SELECT name FROM brands WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, email FROM suppliers WHERE active = 1 ORDER BY name`),
-      queryAll(db, `SELECT name, code FROM sites WHERE active = 1 ORDER BY name`),
+      queryAll(db, `SELECT name, email, site_id, code, suffix FROM sites WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, code, symbol FROM currencies WHERE active = 1 ORDER BY name`),
       queryAll(db, `SELECT name, email, site, suffix FROM sub_areas WHERE active = 1 ORDER BY name`)
     ]);
@@ -3779,7 +4589,7 @@ const IMPLEMENTED = {
       subCategories: subCategories.map((s) => ({ name: s.name, parent: s.parent || '' })),
       brands: brands.map((b) => b.name),
       suppliers: suppliers.map((s) => ({ name: s.name, email: s.email || '' })),
-      sites: sites.map((s) => ({ name: s.name, email: '', suffix: s.code || '' })),
+      sites: sites.map((s) => ({ name: s.name, email: s.email || '', suffix: resolveSiteSuffix(s, '') })),
       currencies: currencies.map((c) => ({ name: c.name, code: c.code || '', symbol: c.symbol || '' })),
       subAreas: subAreas.map((s) => ({
         name: s.name, email: s.email || '', site: s.site || 'Workshop', suffix: s.suffix || ''
@@ -4316,7 +5126,7 @@ IMPLEMENTED.saveFuelPurchase = async (db, args, user) => {
 // clean "not supported" signal instead of a 404.
 const KNOWN_UNIMPLEMENTED = new Set([
   // Email / Microsoft Graph
-  'dispatchEmailWithProvider', 'sendPoReminderEmail',
+  'dispatchEmailWithProvider',
   'testMailReadWriteCapability', 'testSendEmailViaGraph',
   'testSendThreadReply', 'testSendThreadSeed', 'getUiLastReceivedEmail',
   // Drive / file export

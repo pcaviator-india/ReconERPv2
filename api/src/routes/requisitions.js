@@ -2,7 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
 const { authenticateToken } = require('../middleware/auth');
-const { nextRequisitionNumber } = require('../utils/requisition-number');
+const { nextRequisitionNumber, resolveSiteSuffix } = require('../utils/requisition-number');
 const { notifyRequisitionEvent, autoSubscribeEmails } = require('../utils/notifications');
 
 /**
@@ -137,7 +137,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
  */
 router.post('/', authenticateToken, async (req, res) => {
   try {
-    const { site_id, priority, notes, items, category: requestedCategory, emails } = req.body;
+    const { site_id, site: requestedSite, priority, notes, items, category: requestedCategory, emails } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ status: 'error', message: 'Requisition items are required' });
@@ -146,9 +146,31 @@ router.post('/', authenticateToken, async (req, res) => {
     const db = req.app.locals.db;
     const requisitionId = uuidv4();
     const userId = req.user.userId;
-    const siteRow = site_id
-      ? await db.prepare('SELECT id, name, code FROM sites WHERE id = ?').bind(site_id).first()
-      : null;
+    const siteLookup = String(requestedSite || '').trim();
+    const siteRow = site_id != null && String(site_id).trim() !== ''
+      ? await db.prepare(`
+          SELECT id, name, site_id, code, suffix
+          FROM sites
+          WHERE id = ?
+             OR lower(trim(site_id)) = lower(trim(?))
+             OR lower(trim(name)) = lower(trim(?))
+             OR lower(trim(code)) = lower(trim(?))
+             OR lower(trim(suffix)) = lower(trim(?))
+          ORDER BY active DESC, id ASC
+          LIMIT 1
+        `).bind(site_id, String(site_id), String(site_id), String(site_id), String(site_id)).first()
+      : (siteLookup
+          ? await db.prepare(`
+              SELECT id, name, site_id, code, suffix
+              FROM sites
+              WHERE lower(trim(name)) = lower(trim(?))
+                 OR lower(trim(site_id)) = lower(trim(?))
+                 OR lower(trim(code)) = lower(trim(?))
+                 OR lower(trim(suffix)) = lower(trim(?))
+              ORDER BY active DESC, id ASC
+              LIMIT 1
+            `).bind(siteLookup, siteLookup, siteLookup, siteLookup).first()
+          : null);
     const firstItem = items[0] || {};
     let category = String(
       requestedCategory || firstItem.category || firstItem.category_name || ''
@@ -171,15 +193,15 @@ router.post('/', authenticateToken, async (req, res) => {
 
     const requisitionNo = await nextRequisitionNumber(
       db,
-      siteRow ? siteRow.code : '',
+      resolveSiteSuffix(siteRow),
       category
     );
 
     await insertReq.bind(
       requisitionId,
       requisitionNo,
-      site_id,
-      siteRow ? siteRow.name : '',
+      siteRow ? siteRow.id : (site_id || null),
+      siteRow ? siteRow.name : siteLookup,
       userId,
       priority || 'normal',
       notes || '',
@@ -299,8 +321,43 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     const db = req.app.locals.db;
 
     // Capture old row (emails) before deleting, to notify related users
-    const oldStmt = await db.prepare('SELECT * FROM requisitions WHERE id = ?');
+    const oldStmt = await db.prepare(`
+      SELECT r.*, s.name AS site_name, s.site_id AS site_code_id, s.code AS site_code
+      FROM requisitions r
+      LEFT JOIN sites s ON s.id = r.site_id
+      WHERE r.id = ?
+    `);
     const oldReq = await oldStmt.bind(req.params.id).first();
+
+    if (oldReq && (String(oldReq.status || '').toLowerCase() === 'draft' || String(oldReq.requisition_no || '').startsWith('DRAFT-'))) {
+      const userRole = String((req.user && req.user.role) || '').trim().toLowerCase();
+      const userSite = String((req.user && req.user.site) || '').trim().toLowerCase();
+      const isAdminOrGm = userRole === 'admin' || userRole === 'administrator' || userRole.includes('admin') || userRole === 'gm';
+      if (!isAdminOrGm) {
+        const lookupRole = userRole === 'operator' ? 'user' : userRole;
+        let canEdit = userRole !== 'driver';
+        let allSites = userRole === 'manager' || userRole === 'office';
+        try {
+          const perm = await db.prepare(
+            'SELECT can_edit, site_scope FROM role_permissions WHERE role_id = ? AND module_key = ?'
+          ).bind(lookupRole, 'req_create').first();
+          if (perm) {
+            canEdit = Boolean(perm.can_edit);
+            allSites = String(perm.site_scope || '').toLowerCase() === 'all';
+          }
+        } catch (pe) { /* fallback above */ }
+        if (!canEdit) {
+          return res.status(403).json({ status: 'error', message: 'Permission denied: you cannot delete drafts.' });
+        }
+        if (!allSites) {
+          const matchesSite = Boolean(userSite) && [oldReq.site, oldReq.site_name, oldReq.site_code_id, oldReq.site_code]
+            .some((c) => String(c || '').trim().toLowerCase() === userSite);
+          if (!matchesSite) {
+            return res.status(403).json({ status: 'error', message: 'Permission denied: you can only delete drafts for your assigned site.' });
+          }
+        }
+      }
+    }
 
     const stmt = await db.prepare('DELETE FROM requisitions WHERE id = ?');
     await stmt.bind(req.params.id).run();

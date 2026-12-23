@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>RECON InputDTE Bridge</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      background: #f8f9fa;
+      color: #212529;
+    }
+    h1 { font-size: 15px; margin: 0 0 8px 0; color: #0d6efd; }
+    .card {
+      background: #fff;
+      border: 1px solid #dee2e6;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      font-size: 12px;
+    }
+    .status-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+    .bg-idle { background: #e9ecef; color: #495057; }
+    .bg-pending { background: #cfe2ff; color: #084298; }
+    .bg-paused { background: #fff3cd; color: #664d03; }
+    .bg-done { background: #d1e7dd; color: #0f5132; }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 6px;
+    }
+    .btn-primary { background: #0d6efd; color: #fff; }
+    .btn-warning { background: #f59e0b; color: #fff; }
+    .btn-secondary { background: #6c757d; color: #fff; }
+    .btn-link {
+      background: transparent;
+      color: #0d6efd;
+      text-align: center;
+      text-decoration: underline;
+      margin-bottom: 0;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <h1>RECON InputDTE Bridge</h1>
+  <div class="card" id="statusCard">
+    <div id="statusBadge" class="status-pill bg-idle">Idle</div>
+    <div id="statusDetails">No Guía payload queued.</div>
+  </div>
+
+  <button id="btnAction" class="btn btn-primary" disabled>Fill Active InputSoft Tab</button>
+  <button id="btnClear" class="btn btn-secondary" disabled>Clear Queue</button>
+  <button id="btnOptions" class="btn btn-link">Extension Settings</button>
+
+  <script src="popup.js"></script>
+</body>
+</html>

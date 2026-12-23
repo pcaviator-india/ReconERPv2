@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>RECON InputDTE Bridge — Options</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; max-width: 560px; margin: 32px auto; padding: 0 16px; color: #212529; }
+    h1 { font-size: 20px; color: #0d6efd; }
+    label { display: block; font-weight: 600; font-size: 13px; margin-top: 14px; margin-bottom: 4px; }
+    input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #ced4da; border-radius: 6px; font-size: 13px; }
+    .hint { font-size: 12px; color: #6c757d; margin-top: 4px; }
+    button { margin-top: 18px; padding: 9px 18px; background: #0d6efd; color: #fff; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    #savedMsg { margin-left: 10px; color: #198754; font-weight: 600; font-size: 13px; display: none; }
+  </style>
+</head>
+<body>
+  <h1>RECON InputDTE Bridge Settings</h1>
+
+  <label for="inputsoftUrl">InputSoft Guía de Despacho URL</label>
+  <input type="url" id="inputsoftUrl" placeholder="https://apps.inputsoft.cl/AppWeb/Appdtebo/w_master-pages">
+  <div class="hint">Opened automatically when no InputSoft tab is open.</div>
+
+  <label for="stepDelayMs">Delay Between Line Items (ms)</label>
+  <input type="number" id="stepDelayMs" min="150" max="3000" step="50" value="350">
+  <div class="hint">Wait time after saving each item before opening the next modal (default 350ms).</div>
+
+  <div>
+    <button id="btnSave">Save Settings</button>
+    <span id="savedMsg">Saved!</span>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

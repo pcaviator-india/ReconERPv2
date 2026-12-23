@@ -1163,15 +1163,16 @@ router.post('/sync-remote-tab', authenticateToken, requireProductEditForSheet('s
       for (const r of transformed.records || []) {
         if (!r.name) continue;
         const stmt = await db.prepare(`
-          INSERT INTO sites (site_id, name, email, active)
-          VALUES (?, ?, ?, ?)
+          INSERT INTO sites (site_id, name, suffix, email, active)
+          VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(site_id) DO UPDATE SET
             name = excluded.name,
+            suffix = COALESCE(NULLIF(TRIM(excluded.suffix), ''), sites.suffix),
             email = excluded.email,
             active = excluded.active
         `);
         stmts.push(stmt.bind(
-          r.site_id || null, r.name || null, r.email || null, r.active != null ? r.active : 1
+          r.site_id || null, r.name || null, r.suffix || null, r.email || null, r.active != null ? r.active : 1
         ));
       }
     } else if (sheetKey === 'categories') {

@@ -467,6 +467,39 @@ const RECON_API = {
   },
 
   // ============================================
+  // Guia de Despacho (InputDTE Bridge)
+  // ============================================
+  async getGuiaRequisitions(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/guia-despacho/requisitions${query ? '?' + query : ''}`, 'GET');
+  },
+
+  async getGuiaRequisitionItems(id) {
+    return this._request(`/guia-despacho/requisitions/${encodeURIComponent(id)}/items`, 'GET');
+  },
+
+  async getGuiaDespachoLogs(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/guia-despacho/logs${query ? '?' + query : ''}`, 'GET');
+  },
+
+  async getGuiaDespachoLog(id) {
+    return this._request(`/guia-despacho/logs/${encodeURIComponent(id)}`, 'GET');
+  },
+
+  async createGuiaDespachoLogs(data) {
+    return this._request('/guia-despacho/logs', 'POST', data);
+  },
+
+  async saveGuiaDespachoFolio(id, data) {
+    return this._request(`/guia-despacho/logs/${encodeURIComponent(id)}/folio`, 'PATCH', data);
+  },
+
+  async deleteGuiaDespachoLog(id) {
+    return this._request(`/guia-despacho/logs/${encodeURIComponent(id)}`, 'DELETE');
+  },
+
+  // ============================================
   // Quotes
   // ============================================
   async getQuotes(params = {}) {
@@ -861,7 +894,7 @@ const RECON_API = {
         return {
           name: s.name || '',
           code: s.code || '',
-          suffix: s.suffix || '',
+          suffix: s.suffix || s.code || s.site_id || '',
           email: s.email || '',
           address: s.address || '',
           latitude: s.latitude != null ? s.latitude : '',
