@@ -1343,6 +1343,20 @@
             }, 100);
           }
 
+          // ===============================
+          // GUIA DE DESPACHO MODULE
+          // ===============================
+          if (name === "GuiaDespacho") {
+            setTimeout(() => {
+              if (typeof window.initGuiaDespachoModule === "function") {
+                window.initGuiaDespachoModule();
+              }
+              if (window.applyRolePermissions) {
+                window.applyRolePermissions();
+              }
+            }, 100);
+          }
+
           if (typeof updateUI === "function") updateUI();
 
           document
@@ -1898,6 +1912,8 @@
       if (navLocMap) setVisible(navLocMap, true, "flex");
       const navStock = document.getElementById("nav-Stock");
       if (navStock) setVisible(navStock, true, "flex");
+      const navGuiaDespacho = document.getElementById("nav-GuiaDespacho");
+      if (navGuiaDespacho) setVisible(navGuiaDespacho, true, "flex");
       const invParent = document.querySelector('[data-bs-target="#invSubmenu"]');
       if (invParent) setVisible(invParent, true, "flex");
 
@@ -3009,6 +3025,11 @@
                   title="Intra Site Transfer">
                   <i class="bi bi-truck"></i>
                   <span class="sidebar-label" data-i18n="m_site_transfer">Site Transfer</span>
+                </a>
+                <a id="nav-GuiaDespacho" class="nav-link py-1 text-white-50 small" onclick="loadModule('GuiaDespacho', this)"
+                  title="Create Guía de Despacho">
+                  <i class="bi bi-file-earmark-arrow-up"></i>
+                  <span class="sidebar-label" data-i18n="m_guia_despacho">Guía Despacho</span>
                 </a>
                 <a id="nav-MinMax" class="nav-link py-1 text-white-50 small admin-only"
                   onclick="loadModule('MinMax', this)" title="Min/Max per site">
@@ -4220,20 +4241,20 @@
 
 
 
-  <script charset="utf-8" src="js/CreateReqJS.js?v=30"></script>
+  <script charset="utf-8" src="js/CreateReqJS.js?v=31"></script>
   <script charset="utf-8" src="js/ViewEditReqJS.js?v=31"></script>
   <script charset="utf-8" src="js/ProductsJS.js?v=26"></script>
   <script charset="utf-8" src="js/MinMaxJS.js?v=22"></script>
-  <script charset="utf-8" src="js/i18n.js?v=25" charset="utf-8"></script>
+  <script charset="utf-8" src="js/i18n.js?v=30" charset="utf-8"></script>
   <script charset="utf-8" src="js/AdminValJS.js?v=26"></script>
   <script charset="utf-8" src="js/RFQJS.js?v=26"></script>
-  <script charset="utf-8" src="js/QuoteMgmtJS.js?v=28"></script>
+  <script charset="utf-8" src="js/QuoteMgmtJS.js?v=33"></script>
   <script charset="utf-8" src="js/BundlesJS.js?v=22"></script>
   <script charset="utf-8" src="js/InvMovJS.js?v=24"></script>
   <script charset="utf-8" src="js/ChoicesJS.js?v=22"></script>
   <link rel="stylesheet" href="css/choices.css" />
   <script charset="utf-8" src="js/ImportInvJS.js?v=22"></script>
-  <script charset="utf-8" src="js/ScannerJS.js?v=24"></script>
+  <script charset="utf-8" src="js/ScannerJS.js?v=25"></script>
   <script charset="utf-8" src="js/AzureTestJS.js?v=22"></script>
   <script charset="utf-8" src="js/SheetsSyncJS.js?v=25"></script>
   <script charset="utf-8" src="js/CreateBulkPOMACJS.js?v=22"></script>
@@ -4256,6 +4277,7 @@
   <script charset="utf-8" src="js/ChatJS.js?v=3"></script>
   <script charset="utf-8" src="js/CreatePOJS.js?v=3"></script>
   <script charset="utf-8" src="js/LimitsJS.js?v=1"></script>
+  <script charset="utf-8" src="js/GuiaDespachoJS.js?v=1"></script>
   <script charset="utf-8" src="js/FloatingChatJS.js?v=1"></script>
 
   <!-- PWA Service Worker Registration & Install Handler -->
