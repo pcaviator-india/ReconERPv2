@@ -214,7 +214,7 @@ var ScannerModule = (function() {
     historyBody.innerHTML = pageRows.map(row => {
       const countId = row[0];
       const dateVal = row[1] ? new Date(row[1]) : null;
-      const dateStr = (dateVal && !isNaN(dateVal.getTime())) ? dateVal.toLocaleDateString() : t('scanner_unknown');
+      const dateStr = (dateVal && !isNaN(dateVal.getTime())) ? dateVal.toLocaleString() : t('scanner_unknown');
       const locationText = row[4] || '';
 
       return `
@@ -1030,12 +1030,22 @@ function refreshDashboardTable() {
             }
 
             const doc = new jsPDF();
-            
+
+            // Look up the count date/time from the filtered history
+            const countRow = scannerFilteredHistory.find(r => r[0] === countId);
+            const countDate = countRow && countRow[1] ? new Date(countRow[1]) : null;
+            const countDateStr = (countDate && !isNaN(countDate.getTime())) ? countDate.toLocaleString() : '';
+
             doc.setFontSize(16);
             doc.text(t('scanner_stock_count_report'), 14, 15);
             doc.setFontSize(10);
             doc.text(`ID: ${countId}`, 14, 22);
-            doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 27);
+            if (countDateStr) {
+              doc.text(`${t('scanner_count_date')} ${countDateStr}`, 14, 27);
+              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 32);
+            } else {
+              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 27);
+            }
 
             doc.autoTable({
               head: [headers],
