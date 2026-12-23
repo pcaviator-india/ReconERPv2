@@ -686,7 +686,7 @@ const IMPLEMENTED = {
   getScannerData: async (db, args) => {
     const [startDateStr, endDateStr] = args;
     const rows = await queryAll(db, `
-      SELECT count_id, count_date, user_name, status, location
+      SELECT count_id, count_date, user_name, status, location, stock_mode
       FROM stock_counts
       ORDER BY count_date DESC
     `);
@@ -698,7 +698,8 @@ const IMPLEMENTED = {
         d && !isNaN(d.getTime()) ? d.toISOString() : (r.count_date || ''),
         r.user_name || '',
         r.status || '',
-        r.location || ''
+        r.location || '',
+        r.stock_mode || 'add'
       ];
     });
 
@@ -1771,8 +1772,8 @@ const IMPLEMENTED = {
     const stockMode = String(c.stockMode || 'add').toLowerCase() === 'replace' ? 'replace' : 'add';
     const items = c.items || [];
 
-    await exec(db, `INSERT INTO stock_counts (count_id, count_date, user_name, status, location) VALUES (?, ?, ?, 'Completed', ?)`,
-      [countId, countDate, c.userName || 'System', location]);
+    await exec(db, `INSERT INTO stock_counts (count_id, count_date, user_name, status, location, stock_mode) VALUES (?, ?, ?, 'Completed', ?, ?)`,
+      [countId, countDate, c.userName || 'System', location, stockMode]);
 
     for (const it of items) {
       await exec(db, `INSERT INTO stock_count_items (count_id, barcode, geo, product_number, desc_en, desc_es, quantity, count_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

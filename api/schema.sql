@@ -457,6 +457,7 @@ CREATE TABLE IF NOT EXISTS stock_counts (
   user_name TEXT,
   status TEXT,
   location TEXT,
+  stock_mode TEXT DEFAULT 'add',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS stock_count_items (

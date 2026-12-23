@@ -964,12 +964,26 @@ function refreshDashboardTable() {
           return;
         }
 
+        // Look up the count row from filtered history for Site/User/Stock Mode
+        const countRow = scannerFilteredHistory.find(r => r[0] === countId);
+        const countSite = countRow ? (countRow[4] || '') : '';
+        const countUser = countRow ? (countRow[2] || '') : '';
+        const countMode = countRow ? (countRow[5] || 'add') : '';
+
         const headers = ["Barcode", "Geocode", "Product Number", "Desc EN", "Desc ES", "Quantity"];
         const rows = items.map(it => [it.barcode, it.geo || "", it.pn || "", it.en || it.name || "", it.es || "", it.qty]);
 
         // 1. COPY TO CLIPBOARD (COMMA SEPARATED)
         if (format === 'copy') {
-          const csvText = [headers, ...rows].map(r => r.join(",")).join("\n");
+          const metaLines = [
+            `Count ID: ${countId}`,
+            `Site: ${countSite}`,
+            `User: ${countUser}`,
+            `Stock Mode: ${countMode}`,
+            `Generated: ${new Date().toLocaleString()}`,
+            ''
+          ];
+          const csvText = metaLines.concat([headers, ...rows].map(r => r.join(","))).join("\n");
           
           if (navigator.clipboard && window.isSecureContext) {
             navigator.clipboard.writeText(csvText).then(() => {
@@ -989,7 +1003,15 @@ function refreshDashboardTable() {
         
         // 2. CSV DOWNLOAD
         else if (format === 'csv') {
-          let csvContent = "\uFEFF" + [headers, ...rows].map(e => e.join(",")).join("\n");
+          const metaLines = [
+            `Count ID,${countId}`,
+            `Site,${countSite}`,
+            `User,${countUser}`,
+            `Stock Mode,${countMode}`,
+            `Generated,${new Date().toLocaleString()}`,
+            ''
+          ];
+          let csvContent = "\uFEFF" + metaLines.join("\n") + "\n" + [headers, ...rows].map(e => e.join(",")).join("\n");
           const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
           const link = document.createElement("a");
           const url = URL.createObjectURL(blob);
@@ -1006,8 +1028,16 @@ function refreshDashboardTable() {
              Swal.fire(t('scanner_library_missing'), t('scanner_excel_missing'), 'error');
              return;
           }
+          const metaRows = [
+            [`Count ID:`, countId],
+            [`Site:`, countSite],
+            [`User:`, countUser],
+            [`Stock Mode:`, countMode],
+            [`Generated:`, new Date().toLocaleString()],
+            []
+          ];
           const wb = XLSX.utils.book_new();
-          const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+          const ws = XLSX.utils.aoa_to_sheet([...metaRows, headers, ...rows]);
           XLSX.utils.book_append_sheet(wb, ws, t('scanner_inventory_sheet'));
           XLSX.writeFile(wb, `${countId}.xlsx`);
         }
@@ -1042,17 +1072,20 @@ function refreshDashboardTable() {
             doc.text(t('scanner_stock_count_report'), 14, 15);
             doc.setFontSize(10);
             doc.text(`ID: ${countId}`, 14, 22);
+            doc.text(`${t('scanner_site')}: ${countSite}`, 14, 27);
+            doc.text(`${t('scanner_user')}: ${countUser}`, 14, 32);
+            doc.text(`${t('scanner_stock_mode')}: ${countMode}`, 14, 37);
             if (countDateStr) {
-              doc.text(`${t('scanner_count_date')} ${countDateStr}`, 14, 27);
-              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 32);
+              doc.text(`${t('scanner_count_date')} ${countDateStr}`, 14, 42);
+              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 47);
             } else {
-              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 27);
+              doc.text(`${t('scanner_generated')} ${new Date().toLocaleString()}`, 14, 42);
             }
 
             runAutoTable({
               head: [headers],
               body: rows,
-              startY: 35,
+              startY: 52,
               theme: 'grid',
               headStyles: { fillColor: [41, 128, 185] }
             });
