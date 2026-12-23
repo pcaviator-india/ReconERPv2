@@ -1755,6 +1755,8 @@ const translations = {
     scanner_page_info: "Página",
     scanner_of: "de",
     scanner_of_total: "de",
+    scanner_prev: "Anterior",
+    scanner_next: "Siguiente",
 
     // Requirement Draft System
     btn_save_draft: "Guardar Borrador",
