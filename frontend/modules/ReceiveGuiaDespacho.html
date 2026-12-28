@@ -11,18 +11,18 @@
     <div>
       <h4 class="mb-0 fw-bold">
         <i class="bi bi-box-arrow-in-down me-2 text-success"></i>
-        <span>Receive Guía de Despacho</span>
+        <span data-i18n="rgd_title">Receive Guía de Despacho</span>
       </h4>
-      <small class="text-muted">
+      <small class="text-muted" data-i18n="rgd_subtitle">
         Select one or more incoming Guías for your site, confirm or adjust received quantities per item, and mark them received.
       </small>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap">
       <span id="rgdSiteLockBadge" class="badge bg-secondary-subtle text-dark border px-3 py-2 d-none">
-        <i class="bi bi-lock-fill me-1"></i><span id="rgdSiteLockText">Locked to Site</span>
+        <i class="bi bi-lock-fill me-1"></i><span id="rgdSiteLockText" data-i18n="rgd_site_locked">Locked to Site</span>
       </span>
       <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.loadIncomingGuias()">
-        <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+        <i class="bi bi-arrow-clockwise me-1"></i><span data-i18n="btn_refresh">Refresh</span>
       </button>
     </div>
   </div>
@@ -36,29 +36,29 @@
       <div class="row g-2 align-items-end">
         <div class="col-md-3">
           <label class="form-label fw-semibold small mb-1">
-            <i class="bi bi-geo-alt me-1 text-primary"></i>Site / Faena
+            <i class="bi bi-geo-alt me-1 text-primary"></i><span data-i18n="rgd_site_filter">Site / Faena</span>
           </label>
           <select id="rgdSiteFilter" class="form-select form-select-sm">
-            <option value="">All Sites</option>
+            <option value="" data-i18n="rgd_all_sites">All Sites</option>
           </select>
         </div>
         <div class="col-md-3">
-          <label class="form-label fw-semibold small mb-1">Receive Status</label>
+          <label class="form-label fw-semibold small mb-1" data-i18n="rgd_status_filter">Receive Status</label>
           <select id="rgdStatusFilter" class="form-select form-select-sm">
-            <option value="open" selected>Pending / Partial Receipt</option>
-            <option value="pending">Pending Only</option>
-            <option value="partial">Partial Received Only</option>
-            <option value="received">Fully Received</option>
-            <option value="">All Emitted Guías</option>
+            <option value="open" selected data-i18n="rgd_status_open">Pending / Partial Receipt</option>
+            <option value="pending" data-i18n="rgd_status_pending">Pending Only</option>
+            <option value="partial" data-i18n="rgd_status_partial">Partial Received Only</option>
+            <option value="received" data-i18n="rgd_status_received">Fully Received</option>
+            <option value="" data-i18n="rgd_status_all">All Emitted Guías</option>
           </select>
         </div>
         <div class="col-md-4">
-          <label class="form-label fw-semibold small mb-1">Search</label>
+          <label class="form-label fw-semibold small mb-1" data-i18n="rgd_search">Search</label>
           <input type="text" id="rgdSearch" class="form-control form-control-sm" placeholder="Guía No, REQ #, GEO, P/N, Description...">
         </div>
         <div class="col-md-2 d-grid">
           <button type="button" class="btn btn-primary btn-sm" onclick="ReceiveGuiaModule.loadIncomingGuias()">
-            <i class="bi bi-search me-1"></i>Search
+            <i class="bi bi-search me-1"></i><span data-i18n="btn_search">Search</span>
           </button>
         </div>
       </div>
@@ -70,14 +70,14 @@
     <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
       <h6 class="fw-bold mb-0">
         <i class="bi bi-list-ul me-2 text-primary"></i>
-        1. Select Incoming Guías de Despacho
+        <span data-i18n="rgd_step1_title">1. Select Incoming Guías de Despacho</span>
         <span id="rgdSelectedGuiasBadge" class="badge bg-primary ms-2">0 selected</span>
       </h6>
       <div class="d-flex gap-2">
         <button type="button" class="btn btn-outline-primary btn-sm" onclick="ReceiveGuiaModule.selectAllOpenGuias()">
-          <i class="bi bi-check2-all me-1"></i>Select All Open
+          <i class="bi bi-check2-all me-1"></i><span data-i18n="rgd_select_all_open">Select All Open</span>
         </button>
-        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.clearSelectedGuias()">
+        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.clearSelectedGuias()" data-i18n="rgd_clear_selection">
           Clear Selection
         </button>
       </div>
@@ -88,14 +88,14 @@
           <thead class="table-light sticky-top">
             <tr>
               <th style="width: 36px;" class="ps-3"><input type="checkbox" id="rgdCheckAllGuias" onchange="ReceiveGuiaModule.toggleAllGuias(this.checked)"></th>
-              <th>Guía No (Folio)</th>
-              <th>Emitted</th>
-              <th>From</th>
-              <th>Destination Site</th>
-              <th>REQ(s)</th>
-              <th class="text-end">Sent Qty</th>
-              <th class="text-end">Received</th>
-              <th>Status</th>
+              <th data-i18n="rgd_col_folio">Guía No (Folio)</th>
+              <th data-i18n="rgd_col_emitted">Emitted</th>
+              <th data-i18n="rgd_col_from">From</th>
+              <th data-i18n="rgd_col_dest">Destination Site</th>
+              <th data-i18n="rgd_col_reqs">REQ(s)</th>
+              <th class="text-end" data-i18n="rgd_col_sent_qty">Sent Qty</th>
+              <th class="text-end" data-i18n="rgd_col_received">Received</th>
+              <th data-i18n="rgd_col_status">Status</th>
             </tr>
           </thead>
           <tbody id="rgdGuiasBody">
@@ -111,14 +111,14 @@
     <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
       <h6 class="fw-bold mb-0">
         <i class="bi bi-boxes me-2 text-success"></i>
-        2. Items to Confirm &amp; Receive (Grouped by REQ)
+        <span data-i18n="rgd_step2_title">2. Items to Confirm &amp; Receive (Grouped by REQ)</span>
         <span id="rgdSelectedItemsBadge" class="badge bg-success ms-2">0 selected</span>
       </h6>
       <div class="d-flex gap-2">
         <button type="button" class="btn btn-outline-success btn-sm" onclick="ReceiveGuiaModule.toggleAllItems(true)">
-          <i class="bi bi-check2-square me-1"></i>Check All
+          <i class="bi bi-check2-square me-1"></i><span data-i18n="rgd_check_all">Check All</span>
         </button>
-        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.toggleAllItems(false)">
+        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.toggleAllItems(false)" data-i18n="rgd_uncheck_all">
           Uncheck All
         </button>
       </div>
@@ -139,7 +139,7 @@
       </div>
       <div class="d-flex gap-2">
         <button type="button" class="btn btn-success fw-semibold px-4" id="rgdBtnReceiveAll" disabled onclick="ReceiveGuiaModule.submitReceive()">
-          <i class="bi bi-check2-circle me-1"></i>Approve / Receive All Selected
+          <i class="bi bi-check2-circle me-1"></i><span data-i18n="rgd_btn_receive_all">Approve / Receive All Selected</span>
         </button>
       </div>
     </div>
