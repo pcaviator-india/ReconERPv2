@@ -2839,7 +2839,7 @@ function renderDailyTableAndKPIs(records) {
   document.getElementById("daily_kpi_returned").textContent = totalReturned;
 
   if (records.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="11" class="text-center py-4 text-muted">No movements found for the selected filter.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="12" class="text-center py-4 text-muted">No movements found for the selected filter.</td></tr>`;
     return;
   }
 
@@ -2877,6 +2877,7 @@ function renderDailyTableAndKPIs(records) {
         </td>
         <td data-label="Qty"><span class="badge bg-secondary">${r.qty}</span></td>
         <td data-label="Person">${r.person || "-"}</td>
+        <td data-label="Source">${r.site || "-"}</td>
         <td data-label="Sector">${r.sector || "-"}</td>
         <td data-label="Condition"><small class="text-muted">${r.condition || "Consumable"}</small></td>
         <td data-label="Comments"><small class="text-truncate d-inline-block" style="max-width: 120px;">${r.comments || "-"}</small></td>
