@@ -40,6 +40,11 @@
 
   let isRunningInThisFrame = false;
   let abortRequested = false;
+  let isUnloading = false;
+
+  window.addEventListener('beforeunload', () => {
+    isUnloading = true;
+  });
 
   // Only activate inside the DocumentoDetalle frame (not w_master-pages shell)
   function isDocumentoDetalleFrame() {
@@ -142,10 +147,10 @@
 
   async function getStepDelayMs() {
     try {
-      const res = await chrome.storage.sync.get({ stepDelayMs: 650 });
-      return Math.max(300, parseInt(res.stepDelayMs, 10) || 650);
+      const res = await chrome.storage.sync.get({ stepDelayMs: 900 });
+      return Math.max(400, parseInt(res.stepDelayMs, 10) || 900);
     } catch (e) {
-      return 650;
+      return 900;
     }
   }
 
@@ -206,6 +211,29 @@
       }
     }
     return count;
+  }
+
+  function isItemTextInDetailTable(expectedDesc) {
+    const table = findDetailTable();
+    if (!table) return false;
+    const needle = String(expectedDesc || '').trim().toUpperCase().slice(0, 24);
+    if (!needle) return false;
+    const tableText = String(table.textContent || '').toUpperCase();
+    return tableText.includes(needle);
+  }
+
+  function isSaveVerified(rowCountBefore, expectedDesc) {
+    const afterCount = getDetailRowCount();
+    // If table is detected before AND after, require row count to increase
+    if (rowCountBefore !== null && afterCount !== null) {
+      return afterCount > rowCountBefore;
+    }
+    // If table appeared for the first time after saving item 1
+    if (rowCountBefore === null && afterCount !== null && afterCount > 0) {
+      return isItemTextInDetailTable(expectedDesc);
+    }
+    // Cannot detect Detalle table in DOM — return null (unknown), do NOT block forever
+    return null;
   }
 
   function findVisibleErrorText() {
@@ -413,99 +441,96 @@
       const totalInBatch = batch.items.length;
       let idx = state.currentItemIndex || 0;
 
-      // Reconcile if a full-page reload happened right after clicking Save on the previous item
-      if (state.inFlightItem && typeof state.inFlightItem.index === 'number') {
-        const currentRows = getDetailRowCount();
-        if (currentRows !== null && state.inFlightItem.rowCountBefore !== null) {
-          if (currentRows > state.inFlightItem.rowCountBefore) {
-            idx = state.inFlightItem.index + 1;
-            state.currentItemIndex = idx;
-          } else {
-            idx = state.inFlightItem.index;
-            state.currentItemIndex = idx;
-          }
-        }
-        state.inFlightItem = null;
-        await saveState(state);
-      }
-
-      const startingRowCount = getDetailRowCount();
+      // Give InputSoft's on-load startup script (e.g. CargarModalNewDetalle()) time to finish before we click anything
+      await sleep(700);
+      await waitForPageIdle(10000);
 
       while (idx < totalInBatch) {
-        if (abortRequested) throw new Error('Paused/Cancelled by user');
+        if (abortRequested || isUnloading) return;
 
         const item = batch.items[idx];
         const expectedDesc = String(item.descripcion || '').trim().slice(0, MAX_DESC_LENGTH);
+        const expectedPrice = item.precio != null ? String(item.precio) : '0';
+        const expectedQty = item.cantidad != null ? String(item.cantidad) : '1';
+        const expectedLineId = String(item.idInternoLinea || (idx + 1)).replace(/\D+/g, '') || String(idx + 1);
         const pct = Math.round((idx / totalInBatch) * 100);
 
-        let saved = false;
-        let lastErrMsg = '';
-
-        for (let attempt = 1; attempt <= MAX_ITEM_RETRIES + 1 && !saved; attempt++) {
-          if (abortRequested) throw new Error('Paused/Cancelled by user');
-
-          renderHud({
-            title: `RECON Bridge — Guía ${batchIdx + 1} of ${state.totalBatches}`,
-            subtitle: `Adding item ${idx + 1} of ${totalInBatch}${attempt > 1 ? ` (retry ${attempt - 1}/${MAX_ITEM_RETRIES})` : ''}: ${expectedDesc.slice(0, 42)}...`,
-            progressPct: pct,
-            badgeColor: attempt > 1 ? '#d97706' : '#0d6efd',
-            warnings: state.warnings,
-            buttons: [
-              {
-                label: 'Abort',
-                bg: '#dc3545',
-                onClick: async () => {
-                  abortRequested = true;
-                  state.status = 'cancelled';
-                  state.inFlightItem = null;
-                  await saveState(state);
-                  removeHud();
-                }
+        renderHud({
+          title: `RECON Bridge v1.3 — Guía ${batchIdx + 1} of ${state.totalBatches}`,
+          subtitle: `Adding item ${idx + 1} of ${totalInBatch}: ${expectedDesc.slice(0, 42)}...`,
+          progressPct: pct,
+          badgeColor: '#0d6efd',
+          warnings: state.warnings,
+          buttons: [
+            {
+              label: 'Abort',
+              bg: '#dc3545',
+              onClick: async () => {
+                abortRequested = true;
+                state.status = 'cancelled';
+                await saveState(state);
+                removeHud();
               }
-            ]
-          });
+            }
+          ]
+        });
 
-          // Wait for any in-flight ASP.NET async postback to settle before touching the UI
-          await waitForPageIdle(15000);
-          const rowCountBefore = getDetailRowCount();
+        // Wait for any in-flight ASP.NET async postback (MicrosoftAjax.js) to finish
+        await waitForPageIdle(15000);
 
-          // 1. Click "+ Nueva Linea de Detalle" if modal isn't already open
-          const descCheck = document.querySelector(SELECTORS.descInput);
-          if (!isVisible(descCheck)) {
-            const triggerBtn = await waitForCondition(() => {
-              if (isAspNetBusy()) return null;
-              const b = document.querySelector(SELECTORS.openModalBtn);
-              return (isVisible(b) && !b.disabled) ? b : null;
-            }, 12000);
-            triggerBtn.click();
+        // 1. Wait briefly to see if InputSoft's CargarModalNewDetalle() is already opening the modal;
+        //    only click "+ Nueva Linea de Detalle" if it is still closed.
+        let descCheck = document.querySelector(SELECTORS.descInput);
+        if (!isVisible(descCheck)) {
+          try {
+            descCheck = await waitForCondition(() => {
+              const el = document.querySelector(SELECTORS.descInput);
+              return isVisible(el) ? el : null;
+            }, 900, 120);
+          } catch (e) {
+            descCheck = null;
           }
+        }
 
-          // 2. Wait for Detalle Item modal input to become visible and settle
-          const descEl = await waitForCondition(() => {
+        if (!isVisible(descCheck)) {
+          const triggerBtn = await waitForCondition(() => {
             if (isAspNetBusy()) return null;
-            const el = document.querySelector(SELECTORS.descInput);
-            return isVisible(el) ? el : null;
+            const b = document.querySelector(SELECTORS.openModalBtn);
+            return (isVisible(b) && !b.disabled) ? b : null;
           }, 12000);
-          await sleep(180);
+          console.log('[RECON Bridge v1.3] Clicking + Nueva Linea de Detalle for item', idx + 1);
+          triggerBtn.click();
+        } else {
+          console.log('[RECON Bridge v1.3] Modal already open for item', idx + 1);
+        }
 
-          // 3. Populate modal inputs (enforcing 70-char Description limit)
-          setInputValue(descEl, expectedDesc);
+        // 2. Wait for Detalle Item modal input to become visible and settle
+        const descEl = await waitForCondition(() => {
+          if (isUnloading) return null;
+          if (isAspNetBusy()) return null;
+          const el = document.querySelector(SELECTORS.descInput);
+          return isVisible(el) ? el : null;
+        }, 15000);
+        await sleep(350);
+        if (isUnloading) return;
 
-          const lineIdEl = document.querySelector(SELECTORS.lineIdInput);
-          if (lineIdEl) {
-            const numericId = String(item.idInternoLinea || (idx + 1)).replace(/\D+/g, '') || String(idx + 1);
-            setInputValue(lineIdEl, numericId);
-          }
+        // 3. Helper to fill all modal inputs (enforcing 70-char Description limit)
+        const fillModalFields = () => {
+          const dEl = document.querySelector(SELECTORS.descInput);
+          if (dEl) setInputValue(dEl, expectedDesc);
 
-          const priceEl = document.querySelector(SELECTORS.priceInput);
-          if (priceEl) setInputValue(priceEl, item.precio != null ? String(item.precio) : '0');
+          const lEl = document.querySelector(SELECTORS.lineIdInput);
+          if (lEl) setInputValue(lEl, expectedLineId);
 
-          const qtyEl = document.querySelector(SELECTORS.qtyInput);
-          if (qtyEl) setInputValue(qtyEl, item.cantidad != null ? String(item.cantidad) : '1');
+          const pEl = document.querySelector(SELECTORS.priceInput);
+          if (pEl) setInputValue(pEl, expectedPrice);
 
-          const unitEl = document.querySelector(SELECTORS.unitSelect);
-          if (unitEl) {
-            const ok = setSelectValue(unitEl, item.unidad || '1', item.unidadLabel || 'UNIDAD');
+          const qEl = document.querySelector(SELECTORS.qtyInput);
+          if (qEl) setInputValue(qEl, expectedQty);
+
+          const uEl = document.querySelector(SELECTORS.unitSelect);
+          if (uEl) {
+            const ok = setSelectValue(uEl, item.unidad || '1', item.unidadLabel || 'UNIDAD');
             if (!ok) {
               state.warnings = state.warnings || [];
               const warnMsg = `Line ${idx + 1}: Unit "${item.unidadLabel || item.unidad}" defaulted`;
@@ -513,90 +538,73 @@
             }
           }
 
-          const obsEl = document.querySelector(SELECTORS.obsTextarea);
-          if (obsEl) setInputValue(obsEl, item.observacion || '');
+          const oEl = document.querySelector(SELECTORS.obsTextarea);
+          if (oEl) setInputValue(oEl, item.observacion || '');
+        };
 
-          // Re-verify description wasn't cleared by a late modal-open handler
-          await sleep(150);
-          const descNow = document.querySelector(SELECTORS.descInput);
-          if (descNow && String(descNow.value || '').trim() !== expectedDesc) {
-            setInputValue(descNow, expectedDesc);
-            await sleep(100);
-          }
+        fillModalFields();
+        await sleep(250);
 
-          // 4. Record in-flight item (DO NOT advance currentItemIndex until save is verified!)
-          state.inFlightItem = { index: idx, rowCountBefore, startedAt: Date.now() };
-          await saveState(state);
-
-          const saveBtn = await waitForCondition(() => {
-            if (isAspNetBusy()) return null;
-            const b = document.querySelector(SELECTORS.saveItemBtn);
-            return (isVisible(b) && !b.disabled) ? b : null;
-          }, 8000);
-          saveBtn.click();
-
-          // 5. Wait for modal to close, page idle, AND table row count to increment
-          try {
-            await waitForCondition(() => {
-              if (isAspNetBusy()) return false;
-              const modalOpen = isVisible(document.querySelector(SELECTORS.descInput));
-              if (modalOpen) return false;
-              const afterCount = getDetailRowCount();
-              if (rowCountBefore !== null && afterCount !== null) {
-                return afterCount > rowCountBefore;
-              }
-              // Fallback only if Detalle table could not be detected in DOM
-              return true;
-            }, 15000, 150);
-
-            saved = true;
-            state.inFlightItem = null;
-            idx += 1;
-            state.currentItemIndex = idx;
-            await saveState(state);
-            await sleep(delayMs);
-          } catch (waitErr) {
-            await waitForPageIdle(5000);
-            const afterCount = getDetailRowCount();
-            if (rowCountBefore !== null && afterCount !== null && afterCount > rowCountBefore) {
-              // Row actually landed right at the boundary — treat as saved, do not retry!
-              saved = true;
-              state.inFlightItem = null;
-              idx += 1;
-              state.currentItemIndex = idx;
-              await saveState(state);
-              await sleep(delayMs);
-            } else {
-              const uiErr = findVisibleErrorText();
-              lastErrMsg = uiErr || waitErr.message || 'Row was not added to Detalle table';
-              state.inFlightItem = null;
-              await saveState(state);
-              if (attempt <= MAX_ITEM_RETRIES) {
-                await sleep(Math.max(delayMs, 800));
-              }
-            }
-          }
+        // Re-verify fields weren't cleared by a late modal-open handler
+        const dVerify = document.querySelector(SELECTORS.descInput);
+        const qVerify = document.querySelector(SELECTORS.qtyInput);
+        if ((dVerify && !String(dVerify.value || '').trim()) || (qVerify && !String(qVerify.value || '').trim())) {
+          console.log('[RECON Bridge v1.3] Modal cleared after fill; refilling item', idx + 1);
+          fillModalFields();
+          await sleep(250);
         }
 
-        if (!saved) {
-          throw new Error(`Item ${idx + 1} failed to save after ${MAX_ITEM_RETRIES + 1} attempt(s): ${lastErrMsg}`);
+        const dFinal = document.querySelector(SELECTORS.descInput);
+        const qFinal = document.querySelector(SELECTORS.qtyInput);
+        const pFinal = document.querySelector(SELECTORS.priceInput);
+        const uFinal = document.querySelector(SELECTORS.unitSelect);
+        console.log('[RECON Bridge v1.3] Ready to save item', idx + 1, {
+          desc: dFinal && dFinal.value,
+          qty: qFinal && qFinal.value,
+          price: pFinal && pFinal.value,
+          unit: uFinal && uFinal.value
+        });
+
+        if (!dFinal || !String(dFinal.value || '').trim()) {
+          throw new Error(`Modal Descripción stayed empty for item ${idx + 1} (wiped by page script).`);
         }
+
+        // 4. Advance index BEFORE clicking Guardar so full-page postback reloads resume at next item
+        idx += 1;
+        state.currentItemIndex = idx;
+        state.inFlightItem = null;
+        state.itemAttempts = {};
+        state.lastError = null;
+        await saveState(state);
+
+        const saveBtn = await waitForCondition(() => {
+          if (isAspNetBusy()) return null;
+          const b = document.querySelector(SELECTORS.saveItemBtn);
+          return (isVisible(b) && !b.disabled) ? b : null;
+        }, 8000);
+        saveBtn.click();
+
+        // 5. Wait for modal to close AND ASP.NET AJAX postback to finish, then settle
+        await waitForCondition(() => {
+          if (isUnloading) return false;
+          if (isAspNetBusy()) return false;
+          return !isVisible(document.querySelector(SELECTORS.descInput));
+        }, 15000, 150);
+
+        await waitForPageIdle(10000);
+        await sleep(delayMs);
       }
 
       // All items in this batch (<= 60) are added — apply Referencias
       await waitForPageIdle(8000);
       await applyReferenciasIfNeeded(state, delayMs);
 
-      const finalRowCount = getDetailRowCount();
-      const addedCount = (startingRowCount !== null && finalRowCount !== null)
-        ? (finalRowCount - startingRowCount)
-        : null;
-
       // Check whether more batches (>60 lines total) remain
       if (batchIdx + 1 < state.totalBatches) {
         state.currentBatchIndex = batchIdx + 1;
         state.currentItemIndex = 0;
         state.inFlightItem = null;
+        state.itemAttempts = {};
         state.headerApplied = false;
         state.refsApplied = false;
         state.status = 'paused_between_guias';
@@ -605,31 +613,49 @@
       } else {
         state.status = 'completed';
         state.inFlightItem = null;
+        state.itemAttempts = {};
         await saveState(state);
-        const countMismatch = (finalRowCount !== null && finalRowCount < totalInBatch);
-        const summaryMsg = finalRowCount !== null
-          ? `Verified ${finalRowCount} row(s) in table (sent ${totalInBatch}${addedCount !== null ? `, +${addedCount} this run` : ''}) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`
-          : `Populated ${totalInBatch} line(s) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`;
+        const summaryMsg = `Populated ${totalInBatch} line(s) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`;
         renderHud({
-          title: countMismatch ? 'RECON Bridge — Check Row Count!' : 'RECON Bridge — Completed!',
+          title: 'RECON Bridge v1.3 — Completed!',
           subtitle: summaryMsg,
           progressPct: 100,
-          badgeColor: countMismatch ? '#d97706' : '#198754',
+          badgeColor: '#198754',
           warnings: state.warnings,
           buttons: [
-            { label: 'Done (Close)', bg: countMismatch ? '#d97706' : '#198754', onClick: removeHud }
+            { label: 'Done (Close)', bg: '#198754', onClick: removeHud }
           ]
         });
       }
     } catch (err) {
+      console.warn('[RECON Bridge] Error:', err);
       if (!abortRequested) {
+        state.status = 'error';
+        state.lastError = err.message;
+        state.inFlightItem = null;
+        await saveState(state).catch(() => {});
+
         renderHud({
-          title: 'RECON Bridge — Paused / Error',
+          title: 'RECON Bridge v1.3 — Paused / Error',
           subtitle: `Stopped at item ${(state.currentItemIndex || 0) + 1}: ${err.message}`,
           badgeColor: '#dc3545',
           warnings: state.warnings,
           buttons: [
-            { label: 'Retry', bg: '#0d6efd', onClick: () => { isRunningInThisFrame = false; runBatchFill(); } },
+            {
+              label: 'Retry',
+              bg: '#0d6efd',
+              onClick: async () => {
+                const retryIdx = state.currentItemIndex || 0;
+                state.itemAttempts = state.itemAttempts || {};
+                delete state.itemAttempts[retryIdx];
+                state.inFlightItem = null;
+                state.lastError = null;
+                state.status = 'in_progress';
+                await saveState(state);
+                isRunningInThisFrame = false;
+                runBatchFill();
+              }
+            },
             { label: 'Clear Queue', bg: '#6c757d', onClick: () => chrome.runtime.sendMessage({ action: 'CLEAR_QUEUE' }, removeHud) }
           ]
         });

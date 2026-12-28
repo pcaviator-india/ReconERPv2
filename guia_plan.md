@@ -395,3 +395,239 @@ browser-extension/inputdte-bridge/
   - **Test B (> 60 items, e.g. 65 or 125 items):** Verify ERP splits into Batch 1 (60) and Batch 2 (5), extension fills 60 lines in InputSoft and **pauses** (`paused_between_guias`), user opens a new blank Guía in InputSoft and clicks **Resume Next Guía**, extension fills the remaining 5 lines, and user can save separate Guía Nos for Batch 1 and Batch 2 in RECON ERP.
   - Cancel/discard test drafts in InputSoft without emitting to SII.
 - **Phase 5 — Rollout:** Package extension folder + short warehouse/logistics installation guide (loading unpacked or deploying via internal Edge/Chrome policy).
+
+---
+
+# Phase 6 — Enhancement Plan: Price = 1, Guía No in ViewEditReq, Receive Guía Tab & QuoteMgmt Sync
+
+> **Status:** DRAFT PLAN — awaiting user approval before any code changes.
+
+## 10. Goals & Requirements
+
+1. **Force Price = `1` everywhere in Guía de Despacho** (never empty, never real product cost).
+2. **Display Guía Despacho No (`guia_folio`) in `ViewEditReq`** (`frontend/modules/ViewReq.html` + `frontend/js/ViewEditReqJS.js`) for every item sent via a Guía de Despacho.
+3. **New Tab / Module: `ReceiveGuiaDespacho` (Receive Guía de Despacho)**:
+   - User selects **1 or more emitted Guías de Despacho** intended for **their assigned site only** (site selector **locked** to user's site for site users).
+   - **(a)** Shows **Requisitions (REQ) and each REQ's items with quantities** (sent qty, previously received qty, remaining qty).
+   - **(b)** User **confirms quantities** and can **edit qty** per item if needed (e.g., partial receipt / shortage / damage).
+   - **(c)** **"Approve / Receive All"** button to receive all selected items across the selected Guía(s) in one action.
+   - **(d)** Updates **`ViewEditReq`** item & requisition statuses to **`Final Received`** (with partial handling if received qty < sent qty).
+4. **Sync `QuoteMgmt` statuses automatically**:
+   - When items are **sent via Guía de Despacho** (on folio save / dispatch) → update matching `quote_items` (and parent `quotes` header) to **`Despatched`**.
+   - When items are **received in `ReceiveGuiaDespacho`** → update matching `quote_items` (and parent `quotes` header) to **`Final Received`** (or `Received` / `Partial Received` when partial).
+
+---
+
+## 11. Codebase Gaps Discovered (Why Specific Changes Are Needed)
+
+| Finding | Location | Impact |
+|---------|----------|--------|
+| `guia_despacho_logs` has no `target_site` / `target_site_id` column | `api/src/routes/guia-despacho.js` | Cannot filter incoming Guías for a destination site. |
+| `GET /api/v1/guia-despacho/logs` filters by `g.created_by = ?` when `req.siteFilter` is set | `api/src/routes/guia-despacho.js:216-219` | Site users would **not** see Guías created by Office/Admin for their site! |
+| `guia_despacho_items` has no receipt tracking columns | `api/src/routes/guia-despacho.js` | Need `received_qty`, `receive_status`, `received_by`, `received_at`, `receive_notes`. |
+| `guia_despacho_logs` / `guia_despacho_items` definitions are missing from `api/schema.sql` | `api/schema.sql` | Add canonical `CREATE TABLE IF NOT EXISTS` definitions + migration SQL. |
+| `ViewEditReq` loads data from `getRequirementsHistory` in `legacy.js` (NOT `routes/requisitions.js`) | `api/src/routes/legacy.js:1151-1290` | Must enrich `getRequirementsHistory` with `guia_folios` from `guia_despacho_items` + `guia_despacho_logs` so `ViewEditReqJS.js` receives them automatically. |
+| Existing REQ↔Quote join pattern is already proven in `legacy.js` | `api/src/routes/legacy.js:1185-1215` | Reuse exact join: `quotes.requisition_id` (`r.id` / `r.requisition_no`) or `quotes.ref_id` (exact or CSV) + `UPPER(TRIM(geo))`. |
+| `guia_despacho_items` tracks `precio` from `product.cost` | `GuiaDespachoJS.js`, `guia-despacho.js`, `inputdte-filler.js` | Must replace default/sent `precio` with `1` across all layers. |
+
+---
+
+## 12. Database Schema & Migration Plan
+
+Add to `api/schema.sql` (and run matching `ALTER TABLE` statements on D1 remote/local for existing databases):
+
+### 12.1 `guia_despacho_logs` (new columns)
+- `target_site_id INTEGER REFERENCES sites(id)`
+- `target_site TEXT` — canonical destination site name (e.g., `COIPA 1 Y COIPA 2`, derived from selected REQ(s) or chosen in UI for catalog-only Guías).
+- `receive_status TEXT DEFAULT 'pending'` — `'pending' | 'partial' | 'received'`.
+- `received_by TEXT`
+- `received_at TEXT`
+- `receive_notes TEXT`
+
+### 12.2 `guia_despacho_items` (new columns)
+- `received_qty REAL DEFAULT 0`
+- `receive_status TEXT DEFAULT 'pending'` — `'pending' | 'partial' | 'received'`.
+- `received_by TEXT`
+- `received_at TEXT`
+- `receive_notes TEXT`
+
+### 12.3 Indexes
+- `CREATE INDEX IF NOT EXISTS idx_gd_logs_target_site ON guia_despacho_logs(target_site, status, receive_status);`
+- `CREATE INDEX IF NOT EXISTS idx_gd_items_source_ref_geo ON guia_despacho_items(source_ref, geo);`
+
+### 12.4 Backfill for Existing Emitted Guías
+- One-time SQL update to populate `target_site` / `target_site_id` on existing `guia_despacho_logs` rows from the first matching `requisitions.site` / `requisitions.site_id` referenced in `requisition_nos`.
+
+---
+
+## 13. Detailed Feature Breakdown
+
+### 13.1 Requirement 1 — Price = `1` Everywhere in Guía Despacho
+- **`frontend/js/GuiaDespachoJS.js`**:
+  - In `addCartItem()`, set `precio: 1` (ignore `input.precio` / `item.cost` / `p.cost`).
+  - In `renderCart()`, lock the `Precio` input to `value="1" readonly` (or visually muted `1` so users cannot accidentally blank it or override it with real cost).
+  - In `buildPayloadData()` and `resendLogToInputDTE()`, always send `precio: 1`.
+  - Update footer totals note (or keep simple `Total Lines` / `Total Qty` alongside `Ref. Value ($1/unit)`) so it's clear price is intentionally `1`.
+- **`api/src/routes/guia-despacho.js`**:
+  - In `POST /logs`, force `precio = 1` when inserting into `guia_despacho_items`.
+- **`browser-extension/inputdte-bridge/inputdte-filler.js`**:
+  - Force `expectedPrice = '1'` when filling `#txt_precio_producto` so InputSoft never receives empty, `0`, or real cost even when resending old logs.
+- **Note:** Real catalog/quote prices in `products`, `quotes`, `quote_items`, and `purchase_orders` remain **untouched**.
+
+### 13.2 Requirement 2 — Show Guía Despacho No in `ViewEditReq`
+- **Backend (`api/src/routes/legacy.js` → `getRequirementsHistory`)**:
+  - Add a `LEFT JOIN` subquery aggregating distinct non-empty `g.guia_folio` values per `(source_ref, UPPER(TRIM(geo)))` from `guia_despacho_items gi JOIN guia_despacho_logs g ON g.id = gi.guia_log_id WHERE gi.source_type = 'requisition' AND COALESCE(g.guia_folio, '') != ''` (plus `MAX(gi.received_qty)` if useful).
+  - Return new field `guiaFolios: string[]` (and `guiaFoliosStr: string`) on each history row.
+  - Also fallback-include `guia_despacho_items` received quantities into `finalReceivedQty` / `despatchedQty` so `ViewEditReq` shows accurate Despatched / Final Received numbers even when no quote exists!
+- **Frontend (`frontend/js/ViewEditReqJS.js` + `frontend/modules/ViewReq.html`)**:
+  - **Recommended placement: inside the existing `Status` column** (below the stage badge, right next to quote refs), so the table does **not** become wider horizontally:
+    - Example: `<span class="badge bg-info-subtle text-info-emphasis border">GD #5450</span>` (shows first folio + `+N` if multiple; hover tooltip lists all; clicking shows full details via `showReqCellFull`).
+  - Also show `GD #5450` inside the **requisition header summary** line when items in that REQ share a Guía No.
+  - No breaking changes to existing columns or CSV/print layouts.
+
+### 13.3 Requirement 3 — New Tab / Module: `ReceiveGuiaDespacho`
+
+#### Navigation & Permissions
+- **New Permission Key:** `guia_receive` (`category: 'Inventory'`, `name: 'Receive Guia Despacho'`, `moduleFile: 'ReceiveGuiaDespacho.html'`, `navId: 'nav-ReceiveGuiaDespacho'`).
+- **Defaults in `api/src/utils/permissions-seed.js`**:
+  - `admin`, `gm`, `manager`: `view=1, edit=1, approve=1, site_scope='all'`
+  - `office`: `view=1, edit=1, approve=0, site_scope='all'`
+  - `user` (site user): `view=1, edit=1, approve=1, site_scope='assigned'`
+  - `driver`: `view=0, edit=0, approve=0, site_scope='assigned'`
+- **Sidebar entry (`frontend/index.html`)**: add `#nav-ReceiveGuiaDespacho` right under `#nav-GuiaDespacho` in the **Inventory** group.
+- **Files to create**:
+  - `frontend/modules/ReceiveGuiaDespacho.html`
+  - `frontend/js/ReceiveGuiaDespachoJS.js`
+- **Shell wiring**: `frontend/index.html` (`loadModule`, `applyRolePermissions`, `<script>` include), `frontend/api.js` (new `RECON_API` methods), `frontend/js/i18n.js` (`en`/`es` keys).
+
+#### UI Design (`ReceiveGuiaDespacho.html`)
+1. **Top Filter Bar**:
+   - **Site Selector (`#rgdSiteFilter`)**:
+     - **Site-scoped users (`site_scope === 'assigned'` / `user` role)**: **locked (`disabled`)** to `user.site` with a lock icon badge (and enforced server-side — cannot be bypassed via API params).
+     - **Management roles (`admin` / `gm` / `manager` / `office` with `site_scope === 'all'`)**: can view all sites or filter to a specific destination site.
+   - Search box (`Guía No`, `REQ #`, `GEO`, `P/N`, `Description`).
+   - Status filter: `Pending / Partial Receipt` (default) | `All Emitted` | `Fully Received`.
+2. **Card 1 — Incoming Guías de Despacho (Multi-select list)**:
+   - Displays emitted Guías (`status = 'emitted'` and matching `target_site`).
+   - Checkbox per row + **"Select All Pending"** button.
+   - Columns: Checkbox, `Guía No (Folio)`, `Emitted Date`, `Destination Site`, `REQ(s)`, `Items`, `Receive Status` (`Pending` / `Partial` / `Received`).
+3. **Card 2 — Items to Receive (Grouped by REQ)**:
+   - Automatically loads and groups line items across all **checked** Guía(s):
+     - **Group header:** `REQ-1392` • Site • `GD #5450` (with REQ-level select-all toggle).
+     - **Item rows:** Checkbox, `Guía No`, `GEO`, `P/N`, `Description`, `Sent Qty`, `Already Received`, **`Confirm / Receive Qty` (editable number input, defaults to remaining qty)**, `Unit`, `Row Notes` (optional shortage/damage reason), `Item Receive Status`.
+   - Catalog-only items (where `source_type = 'product'` / no REQ) appear cleanly in a `"Direct / Catalog Items"` group so they can still be marked received.
+4. **Sticky Action Bar**:
+   - Live summary: `X Guía(s) selected • Y item(s) selected • Total qty: Z`.
+   - Optional global `Receive Notes` input.
+   - Primary button: **"Approve / Receive All Selected"** (with confirmation dialog summarizing Guía Nos, item count, and noting any partial quantities where `receive_qty < remaining_qty`).
+   - After confirm: refreshes list, shows toast with count of updated Guía items, REQ items, and Quote items.
+
+#### Backend Endpoints (added to `api/src/routes/guia-despacho.js`)
+1. `GET /api/v1/guia-despacho/incoming`
+   - Auth: `requirePermission('guia_receive', 'view')`.
+   - Lists emitted Guías (`g.status = 'emitted'`), filtered strictly by `req.siteFilter` (destination `g.target_site`, **NOT** `g.created_by`) when user is site-scoped.
+   - Supports `site`, `receive_status`, `search`, `page`, `limit`.
+2. `POST /api/v1/guia-despacho/incoming/items` (or `GET /incoming/items?ids=1,2,3`)
+   - Returns all `guia_despacho_items` for the selected `guia_log_ids`, strictly validating site access for every requested log ID.
+   - Enriches with `requisition_id`, `requisition_no`, `unit_label`, `remaining_qty = max(0, cantidad - received_qty)`.
+3. `POST /api/v1/guia-despacho/receive`
+   - Auth: `requirePermission('guia_receive', 'edit')`.
+   - Payload:
+     ```json
+     {
+       "guia_log_ids": [12, 13],
+       "receive_notes": "Received in good condition",
+       "items": [
+         { "guia_item_id": 101, "receive_qty": 9, "notes": "" },
+         { "guia_item_id": 102, "receive_qty": 20, "notes": "4 damaged" }
+       ]
+     }
+     ```
+   - Validations:
+     - Every item belongs to one of the emitted Guías in `target_site` matching user's site scope.
+     - `receive_qty >= 0` (reject negative; skip 0 or treat as untouched unless flagged).
+   - Updates inside a safe sequence:
+     1. **`guia_despacho_items`**: adds to `received_qty`, sets `receive_status` (`received` if `received_qty >= cantidad`, else `partial`), `received_by`, `received_at`, `receive_notes`.
+     2. **`guia_despacho_logs`**: recalculates header `receive_status` (`received` when all items are `received`, `partial` if any received, else `pending`), `received_by`, `received_at`.
+     3. **`requisition_items` & `requisitions`** (`ViewEditReq`): for each linked REQ item (`source_type = 'requisition'`, matched by `requisition_no` + `UPPER(TRIM(geo))`), updates `quantity_issued` / `status`:
+        - If total received >= sent qty (or full confirm) → `'Final Received'`.
+        - If partial (`0 < received < sent`) → keep `'Despatched'` (or `'Partial Received'` — **to confirm with user**; note `ViewEditReqJS.js` `reqStageMeta` has `'final'` and `'despatched'`).
+        - Parent `requisitions.status`: updates to `'Final Received'` when **all** non-deleted items on that REQ are `'Final Received'`.
+     4. **`quote_items` & `quotes`** (`QuoteMgmt`): updates matching rows (see Section 13.4).
+     5. Writes an `audit_log` entry + sends in-app notification to the Guía creator / REQ requester (best-effort, non-blocking).
+
+### 13.4 Requirement 4 — `QuoteMgmt` Status Sync Rules
+
+Reuses the exact REQ↔Quote matching logic already used in `api/src/routes/legacy.js`:
+```sql
+JOIN quotes q ON q.id = qi.quote_id
+JOIN requisitions target_req
+  ON q.requisition_id = target_req.id
+  OR q.requisition_id = target_req.requisition_no
+  OR TRIM(COALESCE(q.ref_id, '')) = target_req.requisition_no
+  OR (q.ref_id LIKE '%,%' AND ',' || REPLACE(q.ref_id, ' ', '') || ',' LIKE '%,' || target_req.requisition_no || ',%')
+WHERE UPPER(TRIM(COALESCE(qi.geo, ''))) = UPPER(TRIM(?))
+  AND LOWER(TRIM(COALESCE(q.status, ''))) != 'deleted'
+  AND LOWER(TRIM(COALESCE(qi.status, ''))) != 'deleted'
+```
+
+1. **Trigger A — Items Sent via Guía de Despacho (`PATCH /api/v1/guia-despacho/logs/:id/folio`)**
+   - Fires when the official **Guía No (`guia_folio`)** is saved (so draft/abandoned/unsent payloads never falsely mark a quote as `Despatched`).
+   - For each `guia_despacho_items` row with `source_type = 'requisition'`:
+     - Find matching non-deleted `quote_items` whose current status is **before** `'Final Received'` (i.e., `'Approved'`, `'Sent'`, `'Received'`, `'Quoted'`, `'Pending'`).
+     - Update `quote_items.status = 'Despatched'`, `despatched_qty = MAX(COALESCE(despatched_qty, 0), sent_qty)` (accumulating safely across multiple Guías if split!).
+     - Recalculate parent `quotes.status`: if all non-deleted items on the quote are `'Despatched'` or `'Final Received'` (and none are still earlier), set `quotes.status = 'Despatched'` (only advancing, never downgrading `'Final Received'`).
+
+2. **Trigger B — Items Received via `ReceiveGuiaDespacho` (`POST /api/v1/guia-despacho/receive`)**
+   - For each received `guia_despacho_items` row with `source_type = 'requisition'`:
+     - Find matching non-deleted `quote_items` (same join above).
+     - Accumulate `quote_items.received_qty` (never exceeding without user intent; based on total confirmed received qty from Guía items).
+     - If item is fully received (`received_qty >= sent_qty`) → set `quote_items.status = 'Final Received'`.
+     - If item is partially received → set `quote_items.status = 'Despatched'` (or `'Partial Received'` if desired) and keep quote in `'Despatched'` / `'Partial Received'`.
+     - Recalculate parent `quotes.status`:
+       - All non-deleted items `'Final Received'` → `quotes.status = 'Final Received'`.
+       - Otherwise leave as `'Despatched'` / `'Partial Received'`.
+
+3. **Safety Guard**:
+   - Status transitions are **monotonic** (never downgrade a `'Final Received'` item back to `'Despatched'`).
+   - Never modify `'Deleted'` or `'Not Quoted'` quote items.
+
+---
+
+## 14. Exact File Impact List
+
+| Action | File | Summary |
+|--------|------|---------|
+| Edit | `api/schema.sql` | Add `guia_despacho_logs` & `guia_despacho_items` tables with `target_site`, `receive_*` columns and indexes |
+| Edit | `api/src/utils/permissions-seed.js` | Register `guia_receive` permission & role defaults |
+| Edit | `api/src/routes/guia-despacho.js` | Force `precio = 1`, store `target_site`, sync `QuoteMgmt` on folio save, add `GET /incoming`, `POST /incoming/items`, `POST /receive` |
+| Edit | `api/src/routes/legacy.js` | Enrich `getRequirementsHistory` with `guiaFolios` (and include Guía receipt counts) |
+| Edit | `frontend/api.js` | Add `getIncomingGuias`, `getIncomingGuiaItems`, `receiveGuiaDespachoItems` |
+| Edit | `frontend/js/GuiaDespachoJS.js` | Lock `precio = 1` everywhere + send `target_site` derived from REQs |
+| Edit | `frontend/modules/GuiaDespacho.html` | Add optional/auto destination `Site` field (pre-filled from REQ) |
+| Edit | `browser-extension/inputdte-bridge/inputdte-filler.js` | Force `expectedPrice = '1'` when filling `#txt_precio_producto` |
+| Edit | `frontend/js/ViewEditReqJS.js` | Render `GD #<folio>` badge(s) in Status column & tooltip/modal |
+| Edit | `frontend/index.html` | Add `#nav-ReceiveGuiaDespacho`, `loadModule` branch, `applyRolePermissions`, `<script>` include |
+| Edit | `frontend/js/i18n.js` | Add `en`/`es` strings for `ReceiveGuiaDespacho` & `GD #` badges |
+| **New** | `frontend/modules/ReceiveGuiaDespacho.html` | New tab UI for site-locked multi-Guía receiving |
+| **New** | `frontend/js/ReceiveGuiaDespachoJS.js` | Logic for multi-Guía selection, REQ-grouped items, qty editing, Approve/Receive All |
+
+---
+
+## 15. Open Questions to Confirm Before Implementing
+
+1. **Destination Site on `Create Guía`**: For catalog-only Guías (no REQ selected), should the user pick a destination `Site` manually so it appears in the right site's `Receive Guía` tab? *(Recommended: Yes — required dropdown, auto-filled when REQs are added.)*
+2. **Partial Receive Status**: If a user receives `8` out of `10` items on a Guía line, should the `ViewEditReq` & `QuoteMgmt` status stay **`Despatched`** (until remaining `2` arrive) or show **`Partial Received`**?
+3. **QuoteMgmt `Despatched` Trigger**: Confirm marking `QuoteMgmt` items as **`Despatched`** when the **Guía No (Folio) is saved** (recommended — prevents aborted drafts from changing quote status) rather than when clicking *Enviar a InputDTE*.
+4. **ViewEditReq Display**: Confirm showing `GD #<folio>` badges inside the existing **Status column** (recommended — keeps table compact) vs. adding a brand-new `Guía No` column.
+5. **Existing Emitted Guías**: Should we backfill `target_site` on previously emitted Guías from their linked REQ(s) so they show up in the new `Receive Guía` tab?
+
+---
+
+## 16. Implementation Order (After Approval)
+1. Schema migration (`api/schema.sql` + D1 local/remote `ALTER TABLE` + backfill).
+2. Permissions (`api/src/utils/permissions-seed.js`) + Backend (`api/src/routes/guia-despacho.js`, `api/src/routes/legacy.js`).
+3. Price = `1` lock (`GuiaDespachoJS.js`, `inputdte-filler.js`).
+4. `ViewEditReq` Guía No badges (`ViewEditReqJS.js`).
+5. New `ReceiveGuiaDespacho` module (`ReceiveGuiaDespacho.html`, `ReceiveGuiaDespachoJS.js`, `api.js`, `index.html`, `i18n.js`).
+6. Verification (end-to-end test: create Guía → save folio → check `QuoteMgmt` = `Despatched` & `ViewEditReq` shows `GD #` → open `Receive Guía` as site user → confirm locked site → edit qty / receive all → verify `ViewEditReq` & `QuoteMgmt` = `Final Received`), deploy, commit & push.
