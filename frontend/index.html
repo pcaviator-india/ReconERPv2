@@ -1357,6 +1357,20 @@
             }, 100);
           }
 
+          // ===============================
+          // RECEIVE GUIA DE DESPACHO MODULE
+          // ===============================
+          if (name === "ReceiveGuiaDespacho") {
+            setTimeout(() => {
+              if (typeof window.initReceiveGuiaDespachoModule === "function") {
+                window.initReceiveGuiaDespachoModule();
+              }
+              if (window.applyRolePermissions) {
+                window.applyRolePermissions();
+              }
+            }, 100);
+          }
+
           if (typeof updateUI === "function") updateUI();
 
           document
@@ -1914,6 +1928,8 @@
       if (navStock) setVisible(navStock, true, "flex");
       const navGuiaDespacho = document.getElementById("nav-GuiaDespacho");
       if (navGuiaDespacho) setVisible(navGuiaDespacho, true, "flex");
+      const navReceiveGuiaDespacho = document.getElementById("nav-ReceiveGuiaDespacho");
+      if (navReceiveGuiaDespacho) setVisible(navReceiveGuiaDespacho, true, "flex");
       const invParent = document.querySelector('[data-bs-target="#invSubmenu"]');
       if (invParent) setVisible(invParent, true, "flex");
 
@@ -3030,6 +3046,11 @@
                   title="Create Guía de Despacho">
                   <i class="bi bi-file-earmark-arrow-up"></i>
                   <span class="sidebar-label" data-i18n="m_guia_despacho">Guía Despacho</span>
+                </a>
+                <a id="nav-ReceiveGuiaDespacho" class="nav-link py-1 text-white-50 small" onclick="loadModule('ReceiveGuiaDespacho', this)"
+                  title="Receive Guía de Despacho">
+                  <i class="bi bi-box-arrow-in-down"></i>
+                  <span class="sidebar-label" data-i18n="m_receive_guia">Receive Guía</span>
                 </a>
                 <a id="nav-MinMax" class="nav-link py-1 text-white-50 small admin-only"
                   onclick="loadModule('MinMax', this)" title="Min/Max per site">
@@ -4277,7 +4298,8 @@
   <script charset="utf-8" src="js/ChatJS.js?v=3"></script>
   <script charset="utf-8" src="js/CreatePOJS.js?v=3"></script>
   <script charset="utf-8" src="js/LimitsJS.js?v=1"></script>
-  <script charset="utf-8" src="js/GuiaDespachoJS.js?v=1"></script>
+  <script charset="utf-8" src="js/GuiaDespachoJS.js?v=2"></script>
+  <script charset="utf-8" src="js/ReceiveGuiaDespachoJS.js?v=1"></script>
   <script charset="utf-8" src="js/FloatingChatJS.js?v=1"></script>
 
   <!-- PWA Service Worker Registration & Install Handler -->

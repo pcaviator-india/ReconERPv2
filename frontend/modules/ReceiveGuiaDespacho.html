@@ -1,0 +1,148 @@
+<!-- ================================================================
+     ReceiveGuiaDespacho.html — Receive Incoming Guías de Despacho
+     Site-locked selector for site users. Multi-select Guías, inspect
+     items grouped by REQ, edit/confirm quantities, and Receive All.
+     NOTE: No prices/costs are ever shown in this module.
+     ================================================================ -->
+<div id="receiveGuiaModule" class="container-fluid px-3 py-3">
+
+  <!-- Header -->
+  <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+      <h4 class="mb-0 fw-bold">
+        <i class="bi bi-box-arrow-in-down me-2 text-success"></i>
+        <span>Receive Guía de Despacho</span>
+      </h4>
+      <small class="text-muted">
+        Select one or more incoming Guías for your site, confirm or adjust received quantities per item, and mark them received.
+      </small>
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span id="rgdSiteLockBadge" class="badge bg-secondary-subtle text-dark border px-3 py-2 d-none">
+        <i class="bi bi-lock-fill me-1"></i><span id="rgdSiteLockText">Locked to Site</span>
+      </span>
+      <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.loadIncomingGuias()">
+        <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+      </button>
+    </div>
+  </div>
+
+  <!-- Alert -->
+  <div id="rgdAlert" class="alert d-none mb-3" role="alert"></div>
+
+  <!-- Filter Bar -->
+  <div class="card shadow-sm border-0 rounded-4 mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2 align-items-end">
+        <div class="col-md-3">
+          <label class="form-label fw-semibold small mb-1">
+            <i class="bi bi-geo-alt me-1 text-primary"></i>Site / Faena
+          </label>
+          <select id="rgdSiteFilter" class="form-select form-select-sm">
+            <option value="">All Sites</option>
+          </select>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label fw-semibold small mb-1">Receive Status</label>
+          <select id="rgdStatusFilter" class="form-select form-select-sm">
+            <option value="open" selected>Pending / Partial Receipt</option>
+            <option value="pending">Pending Only</option>
+            <option value="partial">Partial Received Only</option>
+            <option value="received">Fully Received</option>
+            <option value="">All Emitted Guías</option>
+          </select>
+        </div>
+        <div class="col-md-4">
+          <label class="form-label fw-semibold small mb-1">Search</label>
+          <input type="text" id="rgdSearch" class="form-control form-control-sm" placeholder="Guía No, REQ #, GEO, P/N, Description...">
+        </div>
+        <div class="col-md-2 d-grid">
+          <button type="button" class="btn btn-primary btn-sm" onclick="ReceiveGuiaModule.loadIncomingGuias()">
+            <i class="bi bi-search me-1"></i>Search
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Card 1: Incoming Guías Multi-Select List -->
+  <div class="card shadow-sm border-0 rounded-4 mb-3">
+    <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <h6 class="fw-bold mb-0">
+        <i class="bi bi-list-ul me-2 text-primary"></i>
+        1. Select Incoming Guías de Despacho
+        <span id="rgdSelectedGuiasBadge" class="badge bg-primary ms-2">0 selected</span>
+      </h6>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-outline-primary btn-sm" onclick="ReceiveGuiaModule.selectAllOpenGuias()">
+          <i class="bi bi-check2-all me-1"></i>Select All Open
+        </button>
+        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.clearSelectedGuias()">
+          Clear Selection
+        </button>
+      </div>
+    </div>
+    <div class="card-body p-0">
+      <div class="table-responsive" style="max-height: 290px; overflow-y: auto;">
+        <table class="table table-hover table-sm align-middle mb-0">
+          <thead class="table-light sticky-top">
+            <tr>
+              <th style="width: 36px;" class="ps-3"><input type="checkbox" id="rgdCheckAllGuias" onchange="ReceiveGuiaModule.toggleAllGuias(this.checked)"></th>
+              <th>Guía No (Folio)</th>
+              <th>Emitted</th>
+              <th>From</th>
+              <th>Destination Site</th>
+              <th>REQ(s)</th>
+              <th class="text-end">Sent Qty</th>
+              <th class="text-end">Received</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="rgdGuiasBody">
+            <tr><td colspan="9" class="text-center text-muted py-4">Loading incoming Guías...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Card 2: Items Grouped by REQ -->
+  <div class="card shadow-sm border-0 rounded-4 mb-3">
+    <div class="card-header bg-white border-0 pt-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <h6 class="fw-bold mb-0">
+        <i class="bi bi-boxes me-2 text-success"></i>
+        2. Items to Confirm &amp; Receive (Grouped by REQ)
+        <span id="rgdSelectedItemsBadge" class="badge bg-success ms-2">0 selected</span>
+      </h6>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-outline-success btn-sm" onclick="ReceiveGuiaModule.toggleAllItems(true)">
+          <i class="bi bi-check2-square me-1"></i>Check All
+        </button>
+        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="ReceiveGuiaModule.toggleAllItems(false)">
+          Uncheck All
+        </button>
+      </div>
+    </div>
+    <div class="card-body" id="rgdItemsContainer">
+      <div class="text-center text-muted py-4">
+        Select one or more Guías above to view and confirm their items.
+      </div>
+    </div>
+  </div>
+
+  <!-- Sticky Action Bar -->
+  <div class="card shadow border-0 rounded-4 border-start border-success border-4">
+    <div class="card-body d-flex justify-content-between align-items-center flex-wrap gap-3 py-3">
+      <div class="flex-grow-1" style="min-width: 240px;">
+        <div class="small fw-semibold mb-1" id="rgdSummaryText">0 Guía(s) selected • 0 item(s) selected</div>
+        <input type="text" id="rgdGlobalNotes" class="form-control form-control-sm" placeholder="Optional receipt note (e.g. Received in good condition / shortage details)...">
+      </div>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-success fw-semibold px-4" id="rgdBtnReceiveAll" disabled onclick="ReceiveGuiaModule.submitReceive()">
+          <i class="bi bi-check2-circle me-1"></i>Approve / Receive All Selected
+        </button>
+      </div>
+    </div>
+  </div>
+
+</div>

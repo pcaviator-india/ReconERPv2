@@ -499,6 +499,19 @@ const RECON_API = {
     return this._request(`/guia-despacho/logs/${encodeURIComponent(id)}`, 'DELETE');
   },
 
+  async getIncomingGuias(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this._request(`/guia-despacho/incoming${query ? '?' + query : ''}`, 'GET');
+  },
+
+  async getIncomingGuiaItems(guiaLogIds = []) {
+    return this._request('/guia-despacho/incoming/items', 'POST', { guia_log_ids: guiaLogIds });
+  },
+
+  async receiveGuiaDespachoItems(data) {
+    return this._request('/guia-despacho/receive', 'POST', data);
+  },
+
   // ============================================
   // Quotes
   // ============================================

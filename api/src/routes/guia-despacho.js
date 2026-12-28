@@ -5,6 +5,285 @@ const { authenticateToken, requirePermission } = require('../middleware/auth');
 const router = express.Router();
 const MAX_LINES_PER_GUIA = 60;
 
+async function findSite(db, siteId, siteName) {
+  if (siteId !== null && siteId !== undefined && siteId !== '') {
+    const numId = parseInt(siteId, 10);
+    if (!isNaN(numId) && numId > 0) {
+      const byId = await (await db.prepare('SELECT id, name FROM sites WHERE id = ? LIMIT 1')).bind(numId).first();
+      if (byId) return byId;
+    }
+  }
+  const cleanName = String(siteName || '').trim();
+  if (cleanName) {
+    const byName = await (await db.prepare('SELECT id, name FROM sites WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1')).bind(cleanName).first();
+    if (byName) return byName;
+  }
+  return null;
+}
+
+async function getStoreSite(db) {
+  const exact = await (await db.prepare("SELECT id, name FROM sites WHERE LOWER(TRIM(name)) = 'store' LIMIT 1")).first();
+  if (exact) return exact;
+  return await (await db.prepare("SELECT id, name FROM sites WHERE LOWER(name) LIKE '%store%' OR LOWER(name) LIKE '%bodega%' ORDER BY id ASC LIMIT 1")).first();
+}
+
+function normalizeSiteMatch(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+async function syncQuotesForGuiaDispatch(db, logId) {
+  const itemsRes = await (await db.prepare(`
+    SELECT source_ref, geo, SUM(COALESCE(cantidad, 0)) AS sent_qty
+    FROM guia_despacho_items
+    WHERE guia_log_id = ? AND source_type = 'requisition'
+      AND TRIM(COALESCE(source_ref, '')) != ''
+      AND TRIM(COALESCE(geo, '')) != ''
+    GROUP BY source_ref, UPPER(TRIM(COALESCE(geo, '')))
+  `)).bind(logId).all();
+  const reqItems = itemsRes.results || itemsRes || [];
+  if (!reqItems.length) return 0;
+
+  const affectedQuoteIds = new Set();
+  let updatedCount = 0;
+
+  for (const ri of reqItems) {
+    const reqNo = String(ri.source_ref || '').trim();
+    const geoKey = String(ri.geo || '').trim().toUpperCase();
+    const sentQty = Number(ri.sent_qty) || 0;
+    if (!reqNo || !geoKey) continue;
+
+    const matchingRes = await (await db.prepare(`
+      SELECT qi.id, qi.quote_id, qi.status, COALESCE(qi.despatched_qty, 0) AS despatched_qty
+      FROM quote_items qi
+      JOIN quotes q ON q.id = qi.quote_id
+      JOIN requisitions r
+        ON q.requisition_id = r.id
+        OR q.requisition_id = r.requisition_no
+        OR TRIM(COALESCE(q.ref_id, '')) = r.requisition_no
+        OR (q.ref_id LIKE '%,%' AND ',' || REPLACE(q.ref_id, ' ', '') || ',' LIKE '%,' || r.requisition_no || ',%')
+      WHERE UPPER(TRIM(r.requisition_no)) = UPPER(?)
+        AND UPPER(TRIM(COALESCE(qi.geo, ''))) = ?
+        AND LOWER(TRIM(COALESCE(q.status, ''))) != 'deleted'
+        AND LOWER(TRIM(COALESCE(qi.status, ''))) NOT IN ('deleted', 'not quoted')
+    `)).bind(reqNo, geoKey).all();
+
+    const matches = matchingRes.results || matchingRes || [];
+    for (const qi of matches) {
+      const st = String(qi.status || '').trim().toLowerCase();
+      // Never downgrade Final Received or Partial Received back to Despatched
+      const nextStatus = (st === 'final received' || st === 'partial received') ? qi.status : 'Despatched';
+      const nextDespQty = Math.max(Number(qi.despatched_qty) || 0, sentQty);
+      await (await db.prepare(`
+        UPDATE quote_items
+        SET status = ?, despatched_qty = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `)).bind(nextStatus, nextDespQty, qi.id).run();
+      affectedQuoteIds.add(qi.quote_id);
+      updatedCount++;
+    }
+  }
+
+  for (const quoteId of affectedQuoteIds) {
+    const q = await (await db.prepare('SELECT id, status FROM quotes WHERE id = ?')).bind(quoteId).first();
+    if (!q) continue;
+    const qStatus = String(q.status || '').trim().toLowerCase();
+    if (qStatus === 'final received' || qStatus === 'partial received' || qStatus === 'deleted') continue;
+
+    const allItemsRes = await (await db.prepare(`
+      SELECT status FROM quote_items
+      WHERE quote_id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('deleted', 'not quoted')
+    `)).bind(quoteId).all();
+    const allItems = allItemsRes.results || allItemsRes || [];
+    if (allItems.length > 0 && allItems.every((x) => {
+      const s = String(x.status || '').trim().toLowerCase();
+      return s === 'despatched' || s === 'partial received' || s === 'final received';
+    })) {
+      await (await db.prepare("UPDATE quotes SET status = 'Despatched', updated_at = CURRENT_TIMESTAMP WHERE id = ?")).bind(quoteId).run();
+    }
+  }
+
+  return updatedCount;
+}
+
+async function createSiteTransferForCatalogItems(db, log, folio, emittedAt, userId) {
+  if (log.site_transfer_id) return log.site_transfer_id;
+
+  const catalogRes = await (await db.prepare(`
+    SELECT gi.*, COALESCE(p.cost, 0) AS catalog_cost
+    FROM guia_despacho_items gi
+    LEFT JOIN products p ON p.id = gi.product_id
+    WHERE gi.guia_log_id = ?
+      AND COALESCE(gi.source_type, 'product') != 'requisition'
+      AND gi.product_id IS NOT NULL
+  `)).bind(log.id).all();
+  const catalogItems = catalogRes.results || catalogRes || [];
+  if (!catalogItems.length) return null;
+
+  const fromSite = await findSite(db, log.source_site_id, log.source_site);
+  const toSite = await findSite(db, log.target_site_id, log.target_site);
+  if (!fromSite || !toSite || fromSite.id === toSite.id) return null;
+
+  // Ensure unique despatch_no in site_transfers
+  const existingTransfer = await (await db.prepare('SELECT id FROM site_transfers WHERE despatch_no = ? LIMIT 1')).bind(folio).first();
+  if (existingTransfer) {
+    await (await db.prepare('UPDATE guia_despacho_logs SET site_transfer_id = ? WHERE id = ?')).bind(existingTransfer.id, log.id).run();
+    return existingTransfer.id;
+  }
+
+  const transferNo = `TRF-GD-${folio}-${Date.now().toString().slice(-4)}`;
+  const despatchDate = emittedAt || new Date().toISOString();
+
+  const trRes = await (await db.prepare(`
+    INSERT INTO site_transfers (
+      transfer_no, from_site_id, to_site_id, start_date, despatch_no,
+      status, created_by, notes, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, 'despatched', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+  `)).bind(
+    transferNo,
+    fromSite.id,
+    toSite.id,
+    despatchDate,
+    folio,
+    userId,
+    `Auto-created from Guía Despacho #${folio}`
+  ).run();
+
+  const transferId = trRes && trRes.meta ? trRes.meta.last_row_id : null;
+  if (!transferId) return null;
+
+  for (const item of catalogItems) {
+    const qtySent = Math.max(0, Number(item.cantidad) || 0);
+    if (qtySent <= 0) continue;
+
+    const srcStock = await (await db.prepare(
+      'SELECT id, quantity, available_qty FROM stock WHERE item_id = ? AND site_id = ? AND is_active = 1 LIMIT 1'
+    )).bind(item.product_id, fromSite.id).first();
+
+    // Store real catalog cost internally on site_transfer_items (never exposed to site users)
+    const unitCost = Number(item.catalog_cost) || 0;
+
+    await (await db.prepare(`
+      INSERT INTO site_transfer_items (
+        transfer_id, item_id, stock_id, quantity_sent, quantity_received,
+        quantity_discrepancy, unit_cost, notes
+      ) VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+    `)).bind(
+      transferId,
+      item.product_id,
+      srcStock ? srcStock.id : null,
+      qtySent,
+      qtySent,
+      unitCost,
+      item.observacion || `Guía #${folio}`
+    ).run();
+
+    // Deduct stock at source site when stock record exists
+    if (srcStock) {
+      await (await db.prepare(
+        'UPDATE stock SET quantity = MAX(0, quantity - ?), available_qty = MAX(0, available_qty - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+      )).bind(qtySent, qtySent, srcStock.id).run();
+    }
+
+    await (await db.prepare(`
+      INSERT INTO stock_ledger (
+        item_id, location_type, location_id, qty_change, transaction_type,
+        reference_id, reference_type, comments, user_name, created_at
+      ) VALUES (?, 'site', ?, ?, 'transfer_out', ?, 'site_transfer', ?, ?, ?)
+    `)).bind(
+      item.product_id,
+      fromSite.id,
+      -qtySent,
+      transferId,
+      `Guía Despacho #${folio} transfer out to ${toSite.name}`,
+      userId,
+      despatchDate
+    ).run();
+
+    await (await db.prepare(`
+      INSERT INTO inventory_movements (
+        movement_id, type, item_id, stock_id, quantity, site_id, performed_by, notes, created_at
+      ) VALUES (?, 'transfer_out', ?, ?, ?, ?, ?, ?, ?)
+    `)).bind(
+      uuidv4(),
+      item.product_id,
+      srcStock ? srcStock.id : null,
+      qtySent,
+      fromSite.id,
+      userId,
+      `Guía #${folio} (${transferNo}) transfer out to ${toSite.name}`,
+      despatchDate
+    ).run();
+  }
+
+  await (await db.prepare('UPDATE guia_despacho_logs SET site_transfer_id = ? WHERE id = ?')).bind(transferId, log.id).run();
+  return transferId;
+}
+
+async function syncQuotesForGuiaReceive(db, reqNo, geo, totalReceivedForReqItem, totalSentForReqItem) {
+  const geoKey = String(geo || '').trim().toUpperCase();
+  if (!reqNo || !geoKey) return 0;
+
+  const matchingRes = await (await db.prepare(`
+    SELECT qi.id, qi.quote_id, qi.status,
+           COALESCE(qi.despatched_qty, 0) AS despatched_qty,
+           COALESCE(qi.received_qty, 0) AS received_qty
+    FROM quote_items qi
+    JOIN quotes q ON q.id = qi.quote_id
+    JOIN requisitions r
+      ON q.requisition_id = r.id
+      OR q.requisition_id = r.requisition_no
+      OR TRIM(COALESCE(q.ref_id, '')) = r.requisition_no
+      OR (q.ref_id LIKE '%,%' AND ',' || REPLACE(q.ref_id, ' ', '') || ',' LIKE '%,' || r.requisition_no || ',%')
+    WHERE UPPER(TRIM(r.requisition_no)) = UPPER(?)
+      AND UPPER(TRIM(COALESCE(qi.geo, ''))) = ?
+      AND LOWER(TRIM(COALESCE(q.status, ''))) != 'deleted'
+      AND LOWER(TRIM(COALESCE(qi.status, ''))) NOT IN ('deleted', 'not quoted')
+  `)).bind(reqNo, geoKey).all();
+
+  const matches = matchingRes.results || matchingRes || [];
+  const affectedQuoteIds = new Set();
+  const isFull = totalReceivedForReqItem >= totalSentForReqItem && totalSentForReqItem > 0;
+  const targetStatus = isFull ? 'Final Received' : 'Partial Received';
+
+  for (const qi of matches) {
+    const st = String(qi.status || '').trim().toLowerCase();
+    // Never downgrade Final Received
+    const nextStatus = st === 'final received' ? 'Final Received' : targetStatus;
+    const nextRecQty = Math.max(Number(qi.received_qty) || 0, totalReceivedForReqItem);
+    const nextDespQty = Math.max(Number(qi.despatched_qty) || 0, totalSentForReqItem);
+
+    await (await db.prepare(`
+      UPDATE quote_items
+      SET status = ?, received_qty = ?, despatched_qty = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `)).bind(nextStatus, nextRecQty, nextDespQty, qi.id).run();
+    affectedQuoteIds.add(qi.quote_id);
+  }
+
+  for (const quoteId of affectedQuoteIds) {
+    const allItemsRes = await (await db.prepare(`
+      SELECT status FROM quote_items
+      WHERE quote_id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('deleted', 'not quoted')
+    `)).bind(quoteId).all();
+    const allItems = allItemsRes.results || allItemsRes || [];
+    if (!allItems.length) continue;
+
+    const allFinal = allItems.every((x) => String(x.status || '').trim().toLowerCase() === 'final received');
+    const anyPartialOrFinal = allItems.some((x) => {
+      const s = String(x.status || '').trim().toLowerCase();
+      return s === 'partial received' || s === 'final received';
+    });
+
+    if (allFinal) {
+      await (await db.prepare("UPDATE quotes SET status = 'Final Received', updated_at = CURRENT_TIMESTAMP WHERE id = ?")).bind(quoteId).run();
+    } else if (anyPartialOrFinal) {
+      await (await db.prepare("UPDATE quotes SET status = 'Partial Received', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) != 'final received'")).bind(quoteId).run();
+    }
+  }
+
+  return matches.length;
+}
+
 /**
  * GET /api/v1/guia-despacho/requisitions
  * Lists non-draft requisitions with item counts and site info for selection in Create Guia Despacho.
@@ -358,10 +637,11 @@ router.post('/logs', authenticateToken, requirePermission('guia_despacho', 'edit
     const insertLogStmt = await db.prepare(`
       INSERT INTO guia_despacho_logs (
         dispatch_group_id, batch_index, total_batches, requisition_nos,
+        source_site_id, source_site, target_site_id, target_site,
         rut_receptor, razon_social, tipo_traslado, referencias_json,
         item_count, status, notes, created_by
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertItemStmt = await db.prepare(`
@@ -372,24 +652,58 @@ router.post('/logs', authenticateToken, requirePermission('guia_despacho', 'edit
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
+    // Resolve default Store site once
+    const storeSite = await getStoreSite(db);
+
     for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
       const batch = batches[bIdx];
       const batchItems = batch.items;
       const batchNumber = batch.batch_index || (bIdx + 1);
 
       const reqSet = [];
+      let hasReqItems = false;
       batchItems.forEach((it) => {
-        if (it.source_type === 'requisition' && it.source_ref && reqSet.indexOf(it.source_ref) === -1) {
-          reqSet.push(it.source_ref);
+        if (it.source_type === 'requisition') {
+          hasReqItems = true;
+          if (it.source_ref && reqSet.indexOf(it.source_ref) === -1) {
+            reqSet.push(it.source_ref);
+          }
         }
       });
       const reqNosStr = batch.requisition_nos || reqSet.join(', ') || '';
+
+      // Resolve source site: REQs always ship from "Store"; direct/catalog transfers can be any site
+      let sourceSiteObj = null;
+      if (hasReqItems && storeSite) {
+        sourceSiteObj = storeSite;
+      } else {
+        sourceSiteObj = await findSite(db, body.source_site_id, body.source_site) || storeSite;
+      }
+
+      // Resolve destination site: explicit body value, or auto-derived from first linked REQ
+      let targetSiteObj = await findSite(db, body.target_site_id, body.target_site);
+      if (!targetSiteObj && reqSet.length > 0) {
+        const reqRow = await (await db.prepare(`
+          SELECT r.site_id, COALESCE(NULLIF(r.site, ''), s.name, '') AS site_name
+          FROM requisitions r
+          LEFT JOIN sites s ON s.id = r.site_id
+          WHERE r.requisition_no = ?
+          LIMIT 1
+        `)).bind(reqSet[0]).first();
+        if (reqRow) {
+          targetSiteObj = await findSite(db, reqRow.site_id, reqRow.site_name);
+        }
+      }
 
       const logRes = await insertLogStmt.bind(
         dispatchGroupId,
         batchNumber,
         totalBatches,
         reqNosStr,
+        sourceSiteObj ? sourceSiteObj.id : null,
+        sourceSiteObj ? sourceSiteObj.name : String(body.source_site || '').trim() || null,
+        targetSiteObj ? targetSiteObj.id : null,
+        targetSiteObj ? targetSiteObj.name : String(body.target_site || '').trim() || null,
         String(body.rut_receptor || '').trim(),
         String(body.razon_social || '').trim(),
         String(body.tipo_traslado || '5').trim(),
@@ -418,7 +732,7 @@ router.post('/logs', authenticateToken, requirePermission('guia_despacho', 'edit
           String(it.descripcion || '').trim().slice(0, 70) || 'ITEM',
           Number(it.cantidad) || 1,
           String(it.unidad || '1'),
-          Number(it.precio) || 0,
+          1, // Price is always forced to 1 on Guia Despacho
           it.observacion || ''
         ).run();
       }
@@ -430,6 +744,8 @@ router.post('/logs', authenticateToken, requirePermission('guia_despacho', 'edit
         total_batches: totalBatches,
         item_count: batchItems.length,
         requisition_nos: reqNosStr,
+        source_site: sourceSiteObj ? sourceSiteObj.name : null,
+        target_site: targetSiteObj ? targetSiteObj.name : null,
         status
       });
     }
@@ -489,12 +805,443 @@ router.patch('/logs/:id/folio', authenticateToken, requirePermission('guia_despa
     const updatedStmt = await db.prepare('SELECT * FROM guia_despacho_logs WHERE id = ?');
     const updated = await updatedStmt.bind(logId).first();
 
+    // Trigger A: Sync matching QuoteMgmt items -> Despatched (non-blocking)
+    let quotesUpdated = 0;
+    try {
+      quotesUpdated = await syncQuotesForGuiaDispatch(db, updated.id);
+    } catch (syncErr) {
+      console.warn('GuiaDespacho quote dispatch sync warning:', syncErr.message);
+    }
+
+    // Trigger B: Auto-create site_transfers row + deduct source stock for manual/catalog items (non-blocking)
+    let siteTransferId = updated.site_transfer_id || null;
+    try {
+      siteTransferId = await createSiteTransferForCatalogItems(
+        db, updated, folio, updated.emitted_at || emitted_at || new Date().toISOString(), req.user.userId
+      );
+    } catch (trErr) {
+      console.warn('GuiaDespacho auto site_transfer warning:', trErr.message);
+    }
+
     res.json({
       status: 'success',
-      data: updated
+      data: {
+        ...updated,
+        site_transfer_id: siteTransferId,
+        quotes_updated: quotesUpdated
+      }
     });
   } catch (err) {
     console.error('GuiaDespacho save folio error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * GET /api/v1/guia-despacho/incoming
+ * Lists emitted Guias de Despacho for receiving at destination site.
+ * Site-scoped users are strictly locked to their assigned site (no prices exposed).
+ */
+router.get('/incoming', authenticateToken, requirePermission('guia_receive', 'view'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { site, receive_status, search, page = 1, limit = 100 } = req.query;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 100));
+    const offset = (pageNum - 1) * limitNum;
+
+    const whereClauses = ["g.status = 'emitted'"];
+    const params = [];
+
+    if (req.siteFilter) {
+      whereClauses.push('LOWER(TRIM(COALESCE(g.target_site, \'\'))) = LOWER(TRIM(?))');
+      params.push(req.siteFilter);
+    } else if (site) {
+      whereClauses.push('(LOWER(TRIM(COALESCE(g.target_site, \'\'))) = LOWER(TRIM(?)) OR CAST(g.target_site_id AS TEXT) = ?)');
+      params.push(site, String(site));
+    }
+
+    if (receive_status === 'open') {
+      whereClauses.push("COALESCE(g.receive_status, 'pending') IN ('pending', 'partial')");
+    } else if (receive_status && ['pending', 'partial', 'received'].includes(receive_status)) {
+      whereClauses.push("COALESCE(g.receive_status, 'pending') = ?");
+      params.push(receive_status);
+    }
+
+    if (search) {
+      const term = `%${String(search).trim()}%`;
+      whereClauses.push(`(
+        COALESCE(g.guia_folio, '') LIKE ?
+        OR COALESCE(g.requisition_nos, '') LIKE ?
+        OR COALESCE(g.target_site, '') LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM guia_despacho_items gi
+          WHERE gi.guia_log_id = g.id
+            AND (COALESCE(gi.geo, '') LIKE ? OR COALESCE(gi.pn, '') LIKE ? OR COALESCE(gi.descripcion, '') LIKE ?)
+        )
+      )`);
+      params.push(term, term, term, term, term, term);
+    }
+
+    const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
+
+    const listStmt = await db.prepare(`
+      SELECT g.id, g.dispatch_group_id, g.batch_index, g.total_batches,
+             g.requisition_nos, g.source_site_id, g.source_site,
+             g.target_site_id, g.target_site, g.site_transfer_id,
+             g.guia_folio, g.emitted_at, g.item_count, g.status,
+             COALESCE(g.receive_status, 'pending') AS receive_status,
+             g.received_by, g.received_at, g.receive_notes, g.notes, g.created_at,
+             (SELECT COALESCE(SUM(gi.cantidad), 0) FROM guia_despacho_items gi WHERE gi.guia_log_id = g.id) AS total_qty_sent,
+             (SELECT COALESCE(SUM(COALESCE(gi.received_qty, 0)), 0) FROM guia_despacho_items gi WHERE gi.guia_log_id = g.id) AS total_qty_received
+      FROM guia_despacho_logs g
+      ${whereSql}
+      ORDER BY g.emitted_at DESC, g.id DESC
+      LIMIT ? OFFSET ?
+    `);
+
+    const countStmt = await db.prepare(`
+      SELECT COUNT(*) AS total FROM guia_despacho_logs g ${whereSql}
+    `);
+
+    const [rowsRes, countRes] = await Promise.all([
+      listStmt.bind(...params, limitNum, offset).all(),
+      countStmt.bind(...params).first()
+    ]);
+
+    const total = Number(countRes && countRes.total) || 0;
+    res.json({
+      status: 'success',
+      data: rowsRes.results || rowsRes,
+      pagination: { page: pageNum, limit: limitNum, total, pages: Math.ceil(total / limitNum) }
+    });
+  } catch (err) {
+    console.error('GuiaDespacho incoming list error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * POST /api/v1/guia-despacho/incoming/items
+ * Returns items for 1 or more selected emitted Guias (no prices/costs exposed to sites).
+ */
+router.post('/incoming/items', authenticateToken, requirePermission('guia_receive', 'view'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const rawIds = Array.isArray(req.body && req.body.guia_log_ids) ? req.body.guia_log_ids : [];
+    const logIds = rawIds.map((v) => parseInt(v, 10)).filter((v) => !isNaN(v) && v > 0);
+    if (!logIds.length) {
+      return res.json({ status: 'success', data: [] });
+    }
+
+    const placeholders = logIds.map(() => '?').join(',');
+    const logsRes = await (await db.prepare(`
+      SELECT id, guia_folio, target_site, status FROM guia_despacho_logs WHERE id IN (${placeholders})
+    `)).bind(...logIds).all();
+    const logs = logsRes.results || logsRes || [];
+
+    const allowedIds = [];
+    for (const l of logs) {
+      if (l.status !== 'emitted') continue;
+      if (req.siteFilter && normalizeSiteMatch(l.target_site) !== normalizeSiteMatch(req.siteFilter)) {
+        return res.status(403).json({ status: 'error', message: 'Access denied: one or more Guias belong to another site' });
+      }
+      allowedIds.push(l.id);
+    }
+    if (!allowedIds.length) {
+      return res.json({ status: 'success', data: [] });
+    }
+
+    const allowedPh = allowedIds.map(() => '?').join(',');
+    const itemsRes = await (await db.prepare(`
+      SELECT gi.id AS guia_item_id, gi.guia_log_id, gi.line_no,
+             gi.source_type, gi.source_ref, gi.product_id,
+             gi.geo, gi.pn, gi.descripcion, gi.cantidad, gi.unidad, gi.observacion,
+             COALESCE(gi.received_qty, 0) AS received_qty,
+             COALESCE(gi.receive_status, 'pending') AS receive_status,
+             gi.received_by, gi.received_at, gi.receive_notes,
+             g.guia_folio, g.target_site, g.source_site, g.emitted_at
+      FROM guia_despacho_items gi
+      JOIN guia_despacho_logs g ON g.id = gi.guia_log_id
+      WHERE gi.guia_log_id IN (${allowedPh})
+      ORDER BY COALESCE(gi.source_ref, 'ZZZ') ASC, g.guia_folio ASC, gi.line_no ASC
+    `)).bind(...allowedIds).all();
+
+    const rows = (itemsRes.results || itemsRes || []).map((it) => {
+      const sentQty = Number(it.cantidad) || 0;
+      const recQty = Number(it.received_qty) || 0;
+      return {
+        ...it,
+        cantidad: sentQty,
+        received_qty: recQty,
+        remaining_qty: Math.max(0, sentQty - recQty)
+      };
+    });
+
+    res.json({ status: 'success', data: rows });
+  } catch (err) {
+    console.error('GuiaDespacho incoming items error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * POST /api/v1/guia-despacho/receive
+ * Receives selected items across 1+ Guias, updates ViewEditReq (Final Received / Partial Received),
+ * syncs QuoteMgmt statuses & received_qty, and adds destination stock for manual/catalog items.
+ */
+router.post('/receive', authenticateToken, requirePermission('guia_receive', 'edit'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const userId = req.user.userId;
+    const body = req.body || {};
+    const itemsInput = Array.isArray(body.items) ? body.items : [];
+    const globalNotes = String(body.receive_notes || '').trim();
+    const receiveDate = new Date().toISOString();
+
+    if (!itemsInput.length) {
+      return res.status(400).json({ status: 'error', message: 'No items selected to receive' });
+    }
+
+    const itemIds = itemsInput.map((x) => parseInt(x.guia_item_id, 10)).filter((v) => !isNaN(v) && v > 0);
+    if (!itemIds.length) {
+      return res.status(400).json({ status: 'error', message: 'Invalid item IDs' });
+    }
+
+    const ph = itemIds.map(() => '?').join(',');
+    const dbItemsRes = await (await db.prepare(`
+      SELECT gi.*, g.guia_folio, g.status AS log_status,
+             g.source_site_id, g.source_site,
+             g.target_site_id, g.target_site,
+             g.site_transfer_id
+      FROM guia_despacho_items gi
+      JOIN guia_despacho_logs g ON g.id = gi.guia_log_id
+      WHERE gi.id IN (${ph})
+    `)).bind(...itemIds).all();
+    const dbItems = dbItemsRes.results || dbItemsRes || [];
+    const dbItemMap = new Map(dbItems.map((it) => [Number(it.id), it]));
+
+    const touchedLogIds = new Set();
+    const touchedReqNos = new Set();
+    const touchedReqGeos = [];
+    const touchedTransferIds = new Set();
+    let updatedItemsCount = 0;
+
+    for (const inp of itemsInput) {
+      const gid = parseInt(inp.guia_item_id, 10);
+      const gi = dbItemMap.get(gid);
+      if (!gi) continue;
+      if (gi.log_status !== 'emitted') continue;
+
+      if (req.siteFilter && normalizeSiteMatch(gi.target_site) !== normalizeSiteMatch(req.siteFilter)) {
+        return res.status(403).json({ status: 'error', message: `Access denied for Guía #${gi.guia_folio} (different site)` });
+      }
+
+      const qtyNow = parseFloat(inp.receive_qty);
+      if (isNaN(qtyNow) || qtyNow <= 0) continue;
+
+      const sentQty = Number(gi.cantidad) || 0;
+      const prevRec = Number(gi.received_qty) || 0;
+      const newTotalRec = prevRec + qtyNow;
+      const nextItemRecStatus = newTotalRec >= sentQty ? 'received' : 'partial';
+      const itemNotes = inp.notes !== undefined && String(inp.notes).trim() !== ''
+        ? String(inp.notes).trim()
+        : (globalNotes || gi.receive_notes || null);
+
+      await (await db.prepare(`
+        UPDATE guia_despacho_items
+        SET received_qty = ?, receive_status = ?, received_by = ?, received_at = ?, receive_notes = ?
+        WHERE id = ?
+      `)).bind(newTotalRec, nextItemRecStatus, userId, receiveDate, itemNotes, gi.id).run();
+
+      touchedLogIds.add(gi.guia_log_id);
+      updatedItemsCount++;
+
+      // REQ item -> track for ViewEditReq & QuoteMgmt sync
+      if (gi.source_type === 'requisition' && gi.source_ref) {
+        touchedReqNos.add(gi.source_ref);
+        touchedReqGeos.push({ reqNo: gi.source_ref, geo: gi.geo || '' });
+      } else if (gi.product_id) {
+        // Manual / catalog item -> update site_transfer_items + add destination stock
+        const toSite = await findSite(db, gi.target_site_id, gi.target_site);
+        if (toSite) {
+          const destStock = await (await db.prepare(
+            'SELECT id, quantity FROM stock WHERE item_id = ? AND site_id = ? AND is_active = 1 LIMIT 1'
+          )).bind(gi.product_id, toSite.id).first();
+
+          if (destStock) {
+            await (await db.prepare(
+              'UPDATE stock SET quantity = quantity + ?, available_qty = available_qty + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+            )).bind(qtyNow, qtyNow, destStock.id).run();
+          } else {
+            const product = await (await db.prepare('SELECT name FROM products WHERE id = ?')).bind(gi.product_id).first();
+            await (await db.prepare(`
+              INSERT INTO stock (item_id, site_id, product_name, quantity, available_qty, is_active, last_updated, updated_by, created_at)
+              VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)
+            `)).bind(gi.product_id, toSite.id, product ? product.name : gi.descripcion, qtyNow, qtyNow, userId).run();
+          }
+
+          await (await db.prepare(`
+            INSERT INTO stock_ledger (
+              item_id, location_type, location_id, qty_change, transaction_type,
+              reference_id, reference_type, comments, user_name, created_at
+            ) VALUES (?, 'site', ?, ?, 'transfer_in', ?, 'site_transfer', ?, ?, ?)
+          `)).bind(
+            gi.product_id,
+            toSite.id,
+            qtyNow,
+            gi.site_transfer_id || gi.guia_log_id,
+            `Guía Despacho #${gi.guia_folio} received at ${toSite.name}`,
+            userId,
+            receiveDate
+          ).run();
+
+          await (await db.prepare(`
+            INSERT INTO inventory_movements (
+              movement_id, type, item_id, stock_id, quantity, site_id, performed_by, notes, created_at
+            ) VALUES (?, 'transfer_in', ?, ?, ?, ?, ?, ?, ?)
+          `)).bind(
+            uuidv4(),
+            gi.product_id,
+            destStock ? destStock.id : null,
+            qtyNow,
+            toSite.id,
+            userId,
+            `Guía #${gi.guia_folio} received at ${toSite.name}`,
+            receiveDate
+          ).run();
+        }
+
+        if (gi.site_transfer_id) {
+          const sti = await (await db.prepare(
+            'SELECT id, quantity_sent FROM site_transfer_items WHERE transfer_id = ? AND item_id = ? LIMIT 1'
+          )).bind(gi.site_transfer_id, gi.product_id).first();
+          if (sti) {
+            const disc = Math.max(0, (Number(sti.quantity_sent) || 0) - newTotalRec);
+            await (await db.prepare(
+              'UPDATE site_transfer_items SET quantity_received = ?, quantity_discrepancy = ? WHERE id = ?'
+            )).bind(newTotalRec, disc, sti.id).run();
+          }
+          touchedTransferIds.add(gi.site_transfer_id);
+        }
+      }
+    }
+
+    // Recalculate guia_despacho_logs.receive_status
+    for (const logId of touchedLogIds) {
+      const logItemsRes = await (await db.prepare(
+        "SELECT COALESCE(receive_status, 'pending') AS receive_status FROM guia_despacho_items WHERE guia_log_id = ?"
+      )).bind(logId).all();
+      const logItems = logItemsRes.results || logItemsRes || [];
+      const allRec = logItems.length > 0 && logItems.every((x) => x.receive_status === 'received');
+      const anyRec = logItems.some((x) => x.receive_status === 'received' || x.receive_status === 'partial');
+      const nextLogRecStatus = allRec ? 'received' : (anyRec ? 'partial' : 'pending');
+
+      await (await db.prepare(`
+        UPDATE guia_despacho_logs
+        SET receive_status = ?, received_by = ?, received_at = ?,
+            receive_notes = COALESCE(NULLIF(?, ''), receive_notes),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `)).bind(nextLogRecStatus, userId, receiveDate, globalNotes, logId).run();
+    }
+
+    // Sync site_transfers header status
+    for (const trId of touchedTransferIds) {
+      const stiRes = await (await db.prepare(
+        'SELECT quantity_sent, quantity_received FROM site_transfer_items WHERE transfer_id = ?'
+      )).bind(trId).all();
+      const stiRows = stiRes.results || stiRes || [];
+      const allRec = stiRows.length > 0 && stiRows.every((x) => (Number(x.quantity_received) || 0) >= (Number(x.quantity_sent) || 0));
+      if (allRec) {
+        await (await db.prepare(`
+          UPDATE site_transfers
+          SET status = 'received', finish_date = ?, received_at = ?, received_by = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `)).bind(receiveDate, receiveDate, userId, trId).run();
+      }
+    }
+
+    // Sync requisition_items, requisitions (ViewEditReq) & quotes/quote_items (QuoteMgmt)
+    const seenReqGeo = new Set();
+    let reqItemsUpdated = 0;
+    let quotesUpdated = 0;
+
+    for (const pair of touchedReqGeos) {
+      const key = `${pair.reqNo.toUpperCase()}|${pair.geo.toUpperCase()}`;
+      if (seenReqGeo.has(key)) continue;
+      seenReqGeo.add(key);
+
+      const totals = await (await db.prepare(`
+        SELECT SUM(COALESCE(gi.cantidad, 0)) AS total_sent,
+               SUM(COALESCE(gi.received_qty, 0)) AS total_received
+        FROM guia_despacho_items gi
+        JOIN guia_despacho_logs g ON g.id = gi.guia_log_id
+        WHERE gi.source_type = 'requisition'
+          AND g.status = 'emitted'
+          AND UPPER(TRIM(COALESCE(gi.source_ref, ''))) = UPPER(TRIM(?))
+          AND UPPER(TRIM(COALESCE(gi.geo, ''))) = UPPER(TRIM(?))
+      `)).bind(pair.reqNo, pair.geo).first();
+
+      const totalSent = Number(totals && totals.total_sent) || 0;
+      const totalRec = Number(totals && totals.total_received) || 0;
+      const nextReqStatus = (totalRec >= totalSent && totalSent > 0) ? 'Final Received' : 'Partial Received';
+
+      const reqRow = await (await db.prepare(
+        'SELECT id FROM requisitions WHERE UPPER(TRIM(requisition_no)) = UPPER(TRIM(?)) LIMIT 1'
+      )).bind(pair.reqNo).first();
+
+      if (reqRow) {
+        await (await db.prepare(`
+          UPDATE requisition_items
+          SET status = ?, quantity_issued = MAX(COALESCE(quantity_issued, 0), ?)
+          WHERE requisition_id = ?
+            AND UPPER(TRIM(COALESCE(geo, ''))) = UPPER(TRIM(?))
+            AND LOWER(TRIM(COALESCE(status, ''))) != 'deleted'
+        `)).bind(nextReqStatus, totalRec, reqRow.id, pair.geo).run();
+        reqItemsUpdated++;
+      }
+
+      quotesUpdated += await syncQuotesForGuiaReceive(db, pair.reqNo, pair.geo, totalRec, totalSent);
+    }
+
+    // Update parent requisition headers
+    for (const reqNo of touchedReqNos) {
+      const reqRow = await (await db.prepare(
+        'SELECT id FROM requisitions WHERE UPPER(TRIM(requisition_no)) = UPPER(TRIM(?)) LIMIT 1'
+      )).bind(reqNo).first();
+      if (!reqRow) continue;
+
+      const riRes = await (await db.prepare(`
+        SELECT status FROM requisition_items
+        WHERE requisition_id = ? AND LOWER(TRIM(COALESCE(status, ''))) != 'deleted'
+      `)).bind(reqRow.id).all();
+      const riRows = riRes.results || riRes || [];
+      if (!riRows.length) continue;
+
+      const allFinal = riRows.every((x) => String(x.status || '').trim().toLowerCase() === 'final received');
+      const anyPartialOrFinal = riRows.some((x) => {
+        const s = String(x.status || '').trim().toLowerCase();
+        return s === 'partial received' || s === 'final received';
+      });
+      if (allFinal) {
+        await (await db.prepare("UPDATE requisitions SET status = 'Final Received', updated_at = CURRENT_TIMESTAMP WHERE id = ?")).bind(reqRow.id).run();
+      } else if (anyPartialOrFinal) {
+        await (await db.prepare("UPDATE requisitions SET status = 'Partial Received', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) != 'final received'")).bind(reqRow.id).run();
+      }
+    }
+
+    res.json({
+      status: 'success',
+      message: `Received ${updatedItemsCount} item(s). Updated ${reqItemsUpdated} REQ line(s) and ${quotesUpdated} quote line(s).`,
+      data: {
+        updated_items: updatedItemsCount,
+        req_items_updated: reqItemsUpdated,
+        quote_items_updated: quotesUpdated
+      }
+    });
+  } catch (err) {
+    console.error('GuiaDespacho receive error:', err);
     res.status(500).json({ status: 'error', message: 'Internal server error' });
   }
 });

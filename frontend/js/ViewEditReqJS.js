@@ -164,8 +164,9 @@ window.reqStageMeta = function(stage) {
     quoted:     { key: 'status_quoted',           fallback: 'Quoted',         badge: 'bg-primary text-white' },
     approved:   { key: 'status_approved',         fallback: 'Approved',       badge: 'bg-success text-white' },
     sent:       { key: 'status_sent',             fallback: 'RFQ Issued',     badge: 'bg-success text-white' },
-    despatched: { key: 'status_despatched',       fallback: 'Despatched',     badge: 'bg-success text-white' },
-    final:      { key: 'status_final_received',   fallback: 'Final Received', badge: 'bg-success text-white' },
+    despatched: { key: 'status_despatched',       fallback: 'Despatched',       badge: 'bg-warning text-dark' },
+    partial:    { key: 'status_partial_received', fallback: 'Partial Received', badge: 'bg-info text-dark' },
+    final:      { key: 'status_final_received',   fallback: 'Final Received',   badge: 'bg-success text-white' },
     po:         { key: 'status_po',               fallback: 'PO Created',     badge: 'bg-dark text-white' },
     deleted:    { key: 'status_deleted',          fallback: 'Deleted',        badge: 'bg-danger text-white' }
   };
@@ -202,6 +203,7 @@ window.reqStatusInfo = function(estado) {
   if (!s) stage = refs.length ? 'quoted' : 'pending';
   else if (s.includes('delet') || s.includes('elimin')) stage = 'deleted';
   else if (s.includes('pend')) stage = 'pending';
+  else if (s.includes('partial') || s.includes('parcial')) stage = 'partial';
   else if (s.includes('final') || s.includes('received') || s.includes('recib')) stage = 'final';
   else if (s.includes('despatch') || s.includes('dispatch') || s.includes('despach')) stage = 'despatched';
   else if (s.includes('approv') || s.includes('aprob')) stage = 'approved';
@@ -708,6 +710,11 @@ window.renderReqList_ = function(data) {
                onclick="window.showReqCellFull(event, ${rowIdx}, 'status')">${escHtmlFn(statusInfo.refs[0])}${statusInfo.refs.length > 1 ? ` +${statusInfo.refs.length - 1}` : ''}</a></div>`
         : '';
 
+      const guiaList = Array.isArray(item.guiaFolios) ? item.guiaFolios : [];
+      const guiaBadgesCell = guiaList.length
+        ? `<div class="mt-1"><span class="badge bg-info-subtle text-info-emphasis border" style="font-size:0.68rem;" title="Guía(s) de Despacho: ${escAttrFn(guiaList.join(', '))}"><i class="bi bi-file-earmark-text me-1"></i>GD #${escHtmlFn(guiaList[0])}${guiaList.length > 1 ? ` +${guiaList.length - 1}` : ''}</span></div>`
+        : '';
+
       const delivery = window.reqDeliveryCellsHtml_(item);
       const itemRow = document.createElement('tr');
       itemRow.className = `small text-muted border-0 ${isSelected ? 'table-primary' : ''}`;
@@ -735,6 +742,7 @@ window.renderReqList_ = function(data) {
         <td class="req-status-cell text-start" data-label="Status">
           <span class="badge ${statusInfo.badgeClass} req-status-badge" title="${statusTip}">${escHtmlFn(statusInfo.label)}</span>
           ${statusRefsCell}
+          ${guiaBadgesCell}
         </td> `;
       tableBody.appendChild(itemRow);
     });

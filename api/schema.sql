@@ -924,6 +924,66 @@ CREATE INDEX IF NOT EXISTS idx_notif_subscriptions_user ON notification_subscrip
 CREATE INDEX IF NOT EXISTS idx_notif_subscriptions_record ON notification_subscriptions(related_type, related_id);
 CREATE INDEX IF NOT EXISTS idx_voyage_tracking_voyage ON voyage_tracking_sessions(voyage_id);
 
+-- ============================================================
+-- GUIA DE DESPACHO LOGS & ITEMS (InputDTE Bridge + Receiving)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS guia_despacho_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dispatch_group_id TEXT NOT NULL,
+  batch_index INTEGER NOT NULL DEFAULT 1,
+  total_batches INTEGER NOT NULL DEFAULT 1,
+  requisition_nos TEXT,
+  source_site_id INTEGER REFERENCES sites(id),
+  source_site TEXT,
+  target_site_id INTEGER REFERENCES sites(id),
+  target_site TEXT,
+  site_transfer_id INTEGER REFERENCES site_transfers(id),
+  rut_receptor TEXT,
+  razon_social TEXT,
+  tipo_traslado TEXT DEFAULT '5',
+  referencias_json TEXT,
+  item_count INTEGER NOT NULL DEFAULT 0,
+  guia_folio TEXT UNIQUE,
+  emitted_at TEXT,
+  status TEXT DEFAULT 'pending_folio',       -- draft | pending_folio | emitted
+  receive_status TEXT DEFAULT 'pending',     -- pending | partial | received
+  received_by TEXT,
+  received_at TEXT,
+  receive_notes TEXT,
+  notes TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_gd_logs_group ON guia_despacho_logs(dispatch_group_id);
+CREATE INDEX IF NOT EXISTS idx_gd_logs_folio ON guia_despacho_logs(guia_folio);
+CREATE INDEX IF NOT EXISTS idx_gd_logs_target_site ON guia_despacho_logs(target_site, status, receive_status);
+
+CREATE TABLE IF NOT EXISTS guia_despacho_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guia_log_id INTEGER NOT NULL REFERENCES guia_despacho_logs(id) ON DELETE CASCADE,
+  line_no INTEGER NOT NULL DEFAULT 1,
+  source_type TEXT DEFAULT 'product',        -- requisition | product
+  source_ref TEXT,
+  product_id INTEGER,
+  geo TEXT,
+  pn TEXT,
+  descripcion TEXT NOT NULL,
+  cantidad REAL NOT NULL DEFAULT 1,
+  unidad TEXT DEFAULT '1',
+  precio REAL NOT NULL DEFAULT 1,            -- Forced to 1 on Guia Despacho / InputSoft
+  observacion TEXT,
+  received_qty REAL DEFAULT 0,
+  receive_status TEXT DEFAULT 'pending',     -- pending | partial | received
+  received_by TEXT,
+  received_at TEXT,
+  receive_notes TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_gd_items_log ON guia_despacho_items(guia_log_id);
+CREATE INDEX IF NOT EXISTS idx_gd_items_source_ref_geo ON guia_despacho_items(source_ref, geo);
+
+
 
 
 

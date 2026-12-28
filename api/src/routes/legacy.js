@@ -1160,6 +1160,9 @@ const IMPLEMENTED = {
              COALESCE(issue_totals.sent_qty, 0) AS sent_qty,
              COALESCE(quote_qty_totals.despatched_qty, 0) AS despatched_qty,
              COALESCE(quote_qty_totals.final_received_qty, 0) AS final_received_qty,
+             COALESCE(gd_totals.guia_folios, '') AS guia_folios,
+             COALESCE(gd_totals.gd_sent_qty, 0) AS gd_sent_qty,
+             COALESCE(gd_totals.gd_received_qty, 0) AS gd_received_qty,
              ri.notes AS item_notes_legacy, ri.item_notes, ri.supplier_notes, ri.images,
              ri.geo AS ri_geo, ri.pn AS ri_pn, ri.description_es AS ri_desc_es,
              p_id.geo AS product_geo, p_id.pn AS product_pn,
@@ -1209,13 +1212,29 @@ const IMPLEMENTED = {
           OR q.requisition_id = target_req.requisition_no
           OR TRIM(COALESCE(q.ref_id, '')) = target_req.requisition_no
           OR (q.ref_id LIKE '%,%' AND ',' || REPLACE(q.ref_id, ' ', '') || ',' LIKE '%,' || target_req.requisition_no || ',%')
-        WHERE LOWER(TRIM(COALESCE(NULLIF(qi.status, ''), q.status, ''))) IN ('despatched', 'final received')
+        WHERE LOWER(TRIM(COALESCE(NULLIF(qi.status, ''), q.status, ''))) IN ('despatched', 'final received', 'partial received')
           AND LOWER(TRIM(COALESCE(q.status, ''))) != 'deleted'
           AND TRIM(COALESCE(qi.geo, '')) != ''
         GROUP BY target_req.id, UPPER(TRIM(COALESCE(qi.geo, '')))
       ) quote_qty_totals
         ON quote_qty_totals.requisition_id = r.id
        AND quote_qty_totals.geo_key = UPPER(TRIM(COALESCE(ri.geo, p_id.geo, p_geo.geo, '')))
+      LEFT JOIN (
+        SELECT UPPER(TRIM(COALESCE(gi.source_ref, ''))) AS req_no_key,
+               UPPER(TRIM(COALESCE(gi.geo, ''))) AS geo_key,
+               GROUP_CONCAT(DISTINCT NULLIF(TRIM(COALESCE(g.guia_folio, '')), '')) AS guia_folios,
+               SUM(CASE WHEN g.status = 'emitted' THEN COALESCE(gi.cantidad, 0) ELSE 0 END) AS gd_sent_qty,
+               SUM(CASE WHEN g.status = 'emitted' THEN COALESCE(gi.received_qty, 0) ELSE 0 END) AS gd_received_qty
+        FROM guia_despacho_items gi
+        JOIN guia_despacho_logs g ON g.id = gi.guia_log_id
+        WHERE gi.source_type = 'requisition'
+          AND g.status = 'emitted'
+          AND TRIM(COALESCE(gi.source_ref, '')) != ''
+          AND TRIM(COALESCE(gi.geo, '')) != ''
+        GROUP BY UPPER(TRIM(COALESCE(gi.source_ref, ''))), UPPER(TRIM(COALESCE(gi.geo, '')))
+      ) gd_totals
+        ON gd_totals.req_no_key = UPPER(TRIM(COALESCE(r.requisition_no, '')))
+       AND gd_totals.geo_key = UPPER(TRIM(COALESCE(ri.geo, p_id.geo, p_geo.geo, '')))
       ORDER BY r.created_at DESC, ri.id ASC
     `);
 
@@ -1264,9 +1283,11 @@ const IMPLEMENTED = {
         faena: row.site || row.site_name || '',
         desc: row.ri_desc_es || row.description || row.product_name || '',
         cant: row.quantity_requested != null ? row.quantity_requested : 0,
-        sentQty: (Number(row.sent_qty) || 0) || (Number(row.despatched_qty) || 0),
-        despatchedQty: Number(row.despatched_qty) || 0,
-        finalReceivedQty: Number(row.final_received_qty) || 0,
+        sentQty: (Number(row.sent_qty) || 0) || Math.max(Number(row.despatched_qty) || 0, Number(row.gd_sent_qty) || 0),
+        despatchedQty: Math.max(Number(row.despatched_qty) || 0, Number(row.gd_sent_qty) || 0),
+        finalReceivedQty: Math.max(Number(row.final_received_qty) || 0, Number(row.gd_received_qty) || 0),
+        guiaFolios: row.guia_folios ? String(row.guia_folios).split(',').map((s) => s.trim()).filter(Boolean) : [],
+        guiaFoliosStr: row.guia_folios || '',
         originalQty: row.original_quantity != null ? row.original_quantity : (row.quantity_requested != null ? row.quantity_requested : 0),
         estado,
         user: row.requested_by || '',

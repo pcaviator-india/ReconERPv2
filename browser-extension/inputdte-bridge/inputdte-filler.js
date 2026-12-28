@@ -450,7 +450,7 @@
 
         const item = batch.items[idx];
         const expectedDesc = String(item.descripcion || '').trim().slice(0, MAX_DESC_LENGTH);
-        const expectedPrice = item.precio != null ? String(item.precio) : '0';
+        const expectedPrice = '1'; // Always use 1 for price on Guia Despacho / InputSoft
         const expectedQty = item.cantidad != null ? String(item.cantidad) : '1';
         const expectedLineId = String(item.idInternoLinea || (idx + 1)).replace(/\D+/g, '') || String(idx + 1);
         const pct = Math.round((idx / totalInBatch) * 100);

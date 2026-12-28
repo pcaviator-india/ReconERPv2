@@ -314,10 +314,25 @@
         ]);
 
         const siteSel = document.getElementById('gdReqSiteFilter');
+        const fromSel = document.getElementById('gdSourceSite');
+        const toSel = document.getElementById('gdTargetSite');
+        const sites = (sitesRes && sitesRes.data) || [];
+        this.sites = sites;
+
         if (siteSel) {
-          const sites = (sitesRes && sitesRes.data) || [];
           siteSel.innerHTML = '<option value="">All Sites / Faenas</option>' +
             sites.map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('');
+        }
+        const siteOptions = '<option value="">Select Site...</option>' +
+          sites.map((s) => `<option value="${escapeHtml(s.name)}" data-site-id="${s.id}">${escapeHtml(s.name)}</option>`).join('');
+        if (fromSel) {
+          fromSel.innerHTML = siteOptions;
+          const store = sites.find((s) => String(s.name || '').trim().toLowerCase() === 'store') ||
+            sites.find((s) => String(s.name || '').toLowerCase().includes('store') || String(s.name || '').toLowerCase().includes('bodega'));
+          if (store) fromSel.value = store.name;
+        }
+        if (toSel) {
+          toSel.innerHTML = siteOptions;
         }
 
         const catSel = document.getElementById('gdProdCategoryFilter');
@@ -498,6 +513,20 @@
       if (glosaEl && !String(glosaEl.value || '').trim()) {
         glosaEl.value = `Requerimiento ${reqObj.requisition_no}${reqObj.site_name ? ' - ' + reqObj.site_name : ''}`;
       }
+      // Auto-fill Destination Site from REQ, and lock Source Site to Store for REQ dispatches
+      const toSel = document.getElementById('gdTargetSite');
+      if (toSel && reqObj.site_name && !toSel.value) {
+        toSel.value = reqObj.site_name;
+      }
+      const fromSel = document.getElementById('gdSourceSite');
+      if (fromSel && Array.isArray(this.sites)) {
+        const store = this.sites.find((s) => String(s.name || '').trim().toLowerCase() === 'store') ||
+          this.sites.find((s) => String(s.name || '').toLowerCase().includes('store') || String(s.name || '').toLowerCase().includes('bodega'));
+        if (store) {
+          fromSel.value = store.name;
+          fromSel.disabled = true;
+        }
+      }
     },
 
     ensureProductsLoaded: function () {
@@ -622,7 +651,7 @@
         idInternoLinea: extractNumericLineId(input.geo, input.productId, lineNo),
         cantidad: Number(input.cantidad) || 1,
         unidad: normalizeUnitId(input.unit),
-        precio: Number(input.precio) || 0,
+        precio: 1, // Always forced to 1 on Guia Despacho
         observacion: split.observacion
       });
     },
@@ -630,13 +659,15 @@
     updateCartField: function (idx, field, value) {
       const item = this.cart[idx];
       if (!item) return;
-      if (field === 'cantidad' || field === 'precio') {
+      if (field === 'cantidad') {
         item[field] = Math.max(0, parseFloat(value) || 0);
         this.renderTotalsOnly();
         const rowSub = document.getElementById(`gdRowSub-${idx}`);
         if (rowSub) {
-          rowSub.textContent = '$' + Math.round((Number(item.cantidad) || 0) * (Number(item.precio) || 0)).toLocaleString();
+          rowSub.textContent = '$' + Math.round((Number(item.cantidad) || 0) * 1).toLocaleString();
         }
+      } else if (field === 'precio') {
+        item.precio = 1;
       } else if (field === 'idInternoLinea') {
         item.idInternoLinea = String(value || '').replace(/\D+/g, '');
       } else if (field === 'descripcion') {
@@ -655,13 +686,15 @@
 
     clearCart: function () {
       this.cart = [];
+      const fromSel = document.getElementById('gdSourceSite');
+      if (fromSel) fromSel.disabled = false;
       this.renderCart();
     },
 
     renderTotalsOnly: function () {
       let neto = 0;
       this.cart.forEach((it) => {
-        neto += (Number(it.cantidad) || 0) * (Number(it.precio) || 0);
+        neto += (Number(it.cantidad) || 0) * 1;
       });
       const iva = neto * 0.19;
       const gross = neto + iva;
@@ -734,7 +767,7 @@
         const srcBadge = it.sourceType === 'requisition'
           ? `<span class="badge bg-primary-subtle text-primary border border-primary-subtle">${escapeHtml(it.sourceRef)}</span>`
           : `<span class="badge bg-secondary-subtle text-secondary border">Catalog</span>`;
-        const sub = Math.round((Number(it.cantidad) || 0) * (Number(it.precio) || 0));
+        const sub = Math.round((Number(it.cantidad) || 0) * 1);
 
         rowsHtml += `
           <tr>
@@ -762,8 +795,7 @@
               </select>
             </td>
             <td>
-              <input type="number" min="0" step="any" class="form-control form-control-sm" value="${it.precio}"
-                     oninput="GuiaDespachoModule.updateCartField(${idx}, 'precio', this.value)">
+              <input type="number" class="form-control form-control-sm bg-light text-muted" value="1" readonly title="Price is always 1 on Guía de Despacho">
             </td>
             <td>
               <input type="text" class="form-control form-control-sm" value="${escapeHtml(it.observacion)}"
@@ -811,7 +843,7 @@
           pn: it.pn,
           descripcion: String(it.descripcion || '').slice(0, MAX_DESC_LENGTH),
           idInternoLinea: String(it.idInternoLinea || (lIdx + 1)),
-          precio: Number(it.precio) || 0,
+          precio: 1, // Always forced to 1 on Guia Despacho
           cantidad: Number(it.cantidad) || 1,
           unidad: String(it.unidad || '1'),
           unidadLabel: unitTextById(it.unidad),
@@ -881,13 +913,22 @@
           descripcion: it.descripcion,
           cantidad: it.cantidad,
           unidad: it.unidad,
-          precio: it.precio,
+          precio: 1, // Always forced to 1 on Guia Despacho
           observacion: it.observacion
         }))
       }));
 
+      const fromSel = document.getElementById('gdSourceSite');
+      const toSel = document.getElementById('gdTargetSite');
+      const fromOpt = fromSel && fromSel.selectedOptions[0];
+      const toOpt = toSel && toSel.selectedOptions[0];
+
       const res = await RECON_API.createGuiaDespachoLogs({
         dispatch_group_id: dispatchGroupId,
+        source_site: fromSel ? fromSel.value : '',
+        source_site_id: fromOpt ? (fromOpt.dataset.siteId || null) : null,
+        target_site: toSel ? toSel.value : '',
+        target_site_id: toOpt ? (toOpt.dataset.siteId || null) : null,
         rut_receptor: draftPayload.header.rutReceptor,
         razon_social: draftPayload.header.razonSocialReceptor,
         tipo_traslado: draftPayload.header.tipoTraslado,
@@ -1238,7 +1279,7 @@
               pn: it.pn,
               descripcion: it.descripcion,
               idInternoLinea: String(extractNumericLineId(it.geo, it.product_id, idx + 1)),
-              precio: Number(it.precio) || 0,
+              precio: 1, // Always forced to 1 on Guia Despacho
               cantidad: Number(it.cantidad) || 1,
               unidad: String(it.unidad || '1'),
               unidadLabel: unitTextById(it.unidad),
