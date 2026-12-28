@@ -9,7 +9,7 @@ const INPUTSOFT_QUERY_PATTERN = 'https://apps.inputsoft.cl/*';
 async function getSettings() {
   const res = await chrome.storage.sync.get({
     inputsoftUrl: DEFAULT_INPUTSOFT_URL,
-    stepDelayMs: 350,
+    stepDelayMs: 650,
     autoFillHeader: true
   });
   return res;

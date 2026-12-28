@@ -5,6 +5,7 @@
   'use strict';
 
   const MAX_LINES_PER_GUIA = 60;
+  const MAX_DESC_LENGTH = 70;
   const INPUTSOFT_DEFAULT_URL = 'https://apps.inputsoft.cl/AppWeb/Appdtebo/w_master-pages';
 
   // Exact #ddlUnidad options from InputSoft DocumentoDetalle
@@ -115,14 +116,16 @@
     return fallbackLineNo || 1;
   }
 
-  function splitDescription80(rawDesc, existingObs) {
+  function splitDescription(rawDesc, existingObs, maxLen = MAX_DESC_LENGTH) {
     const clean = String(rawDesc || '').trim().replace(/\s+/g, ' ');
-    if (clean.length <= 80) {
-      return { descripcion: clean, observacion: String(existingObs || '').trim() };
-    }
-    const head = clean.slice(0, 80).trim();
-    const tail = clean.slice(80).trim();
     const obs = String(existingObs || '').trim();
+    if (clean.length <= maxLen) {
+      return { descripcion: clean, observacion: obs };
+    }
+    let cut = clean.lastIndexOf(' ', maxLen);
+    if (cut < Math.floor(maxLen * 0.5)) cut = maxLen;
+    const head = clean.slice(0, cut).trim();
+    const tail = clean.slice(cut).trim();
     return {
       descripcion: head,
       observacion: tail ? (obs ? `${tail} | ${obs}` : tail) : obs
@@ -606,7 +609,7 @@
       }
       if (input.extraObs) obsParts.push(input.extraObs);
 
-      const split = splitDescription80(input.rawDesc, obsParts.join(' | '));
+      const split = splitDescription(input.rawDesc, obsParts.join(' | '), MAX_DESC_LENGTH);
       const lineNo = this.cart.length + 1;
 
       this.cart.push({
@@ -637,9 +640,9 @@
       } else if (field === 'idInternoLinea') {
         item.idInternoLinea = String(value || '').replace(/\D+/g, '');
       } else if (field === 'descripcion') {
-        item.descripcion = String(value || '').slice(0, 80);
+        item.descripcion = String(value || '').slice(0, MAX_DESC_LENGTH);
         const cntEl = document.getElementById(`gdDescCount-${idx}`);
-        if (cntEl) cntEl.textContent = `${item.descripcion.length}/80`;
+        if (cntEl) cntEl.textContent = `${item.descripcion.length}/${MAX_DESC_LENGTH}`;
       } else {
         item[field] = value;
       }
@@ -738,11 +741,11 @@
             <td class="small text-muted fw-semibold">${lineInBatch}</td>
             <td class="small">${srcBadge}</td>
             <td>
-              <input type="text" maxlength="80" class="form-control form-control-sm" value="${escapeHtml(it.descripcion)}"
+              <input type="text" maxlength="${MAX_DESC_LENGTH}" class="form-control form-control-sm" value="${escapeHtml(it.descripcion)}"
                      oninput="GuiaDespachoModule.updateCartField(${idx}, 'descripcion', this.value)">
               <div class="d-flex justify-content-between text-muted" style="font-size:0.7rem;">
                 <span>${escapeHtml(it.geo || '')}</span>
-                <span id="gdDescCount-${idx}">${String(it.descripcion || '').length}/80</span>
+                <span id="gdDescCount-${idx}">${String(it.descripcion || '').length}/${MAX_DESC_LENGTH}</span>
               </div>
             </td>
             <td>
@@ -806,7 +809,7 @@
           productId: it.productId,
           geo: it.geo,
           pn: it.pn,
-          descripcion: String(it.descripcion || '').slice(0, 80),
+          descripcion: String(it.descripcion || '').slice(0, MAX_DESC_LENGTH),
           idInternoLinea: String(it.idInternoLinea || (lIdx + 1)),
           precio: Number(it.precio) || 0,
           cantidad: Number(it.cantidad) || 1,

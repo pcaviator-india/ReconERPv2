@@ -9,6 +9,8 @@
 
   const STORAGE_KEY = 'reconPendingGuia';
   const HUD_ID = 'reconInputDteHud';
+  const MAX_DESC_LENGTH = 70;
+  const MAX_ITEM_RETRIES = 2;
 
   // Verified selectors from https://apps.inputsoft.cl/AppWeb/Appdtebo/d_dte/DocumentoDetalle
   const SELECTORS = {
@@ -140,11 +142,80 @@
 
   async function getStepDelayMs() {
     try {
-      const res = await chrome.storage.sync.get({ stepDelayMs: 350 });
-      return Math.max(150, parseInt(res.stepDelayMs, 10) || 350);
+      const res = await chrome.storage.sync.get({ stepDelayMs: 650 });
+      return Math.max(300, parseInt(res.stepDelayMs, 10) || 650);
     } catch (e) {
-      return 350;
+      return 650;
     }
+  }
+
+  // ==================== POSTBACK & TABLE ROW VERIFICATION ====================
+  function isAspNetBusy() {
+    try {
+      const prm = window.Sys && window.Sys.WebForms && window.Sys.WebForms.PageRequestManager;
+      if (prm && typeof prm.getInstance === 'function') {
+        const inst = prm.getInstance();
+        if (inst && typeof inst.get_isInAsyncPostBack === 'function') {
+          return !!inst.get_isInAsyncPostBack();
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function waitForPageIdle(timeoutMs = 15000) {
+    try {
+      await waitForCondition(() => !isAspNetBusy(), timeoutMs, 100);
+    } catch (e) {
+      // Ignore if page does not use ASP.NET PageRequestManager
+    }
+  }
+
+  function findDetailTable() {
+    const tables = Array.from(document.querySelectorAll('table'));
+    for (const table of tables) {
+      const headerRow = table.querySelector('thead tr') || table.querySelector('tr');
+      if (!headerRow) continue;
+      const headerText = (headerRow.textContent || '')
+        .toUpperCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (
+        headerText.includes('DESCRIPCION') &&
+        headerText.includes('CANTIDAD') &&
+        (headerText.includes('PRECIO') || headerText.includes('TOTAL') || headerText.includes('ITEM'))
+      ) {
+        return table;
+      }
+    }
+    return null;
+  }
+
+  function getDetailRowCount() {
+    const table = findDetailTable();
+    if (!table) return null;
+    const rows = Array.from(table.querySelectorAll('tr'));
+    let count = 0;
+    for (const tr of rows) {
+      if (tr.closest('thead')) continue;
+      const cells = Array.from(tr.querySelectorAll('td'));
+      if (cells.length < 4) continue;
+      const firstText = (cells[0].textContent || '').trim();
+      if (/^\d+$/.test(firstText)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function findVisibleErrorText() {
+    const candidates = Array.from(document.querySelectorAll('.alert-danger, .swal2-html-container, .toast-error, .validation-summary-errors, [role="alert"]'));
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      const text = String(el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (text) return text.slice(0, 140);
+    }
+    return '';
   }
 
   // ==================== FLOATING HUD ====================
@@ -342,99 +413,190 @@
       const totalInBatch = batch.items.length;
       let idx = state.currentItemIndex || 0;
 
+      // Reconcile if a full-page reload happened right after clicking Save on the previous item
+      if (state.inFlightItem && typeof state.inFlightItem.index === 'number') {
+        const currentRows = getDetailRowCount();
+        if (currentRows !== null && state.inFlightItem.rowCountBefore !== null) {
+          if (currentRows > state.inFlightItem.rowCountBefore) {
+            idx = state.inFlightItem.index + 1;
+            state.currentItemIndex = idx;
+          } else {
+            idx = state.inFlightItem.index;
+            state.currentItemIndex = idx;
+          }
+        }
+        state.inFlightItem = null;
+        await saveState(state);
+      }
+
+      const startingRowCount = getDetailRowCount();
+
       while (idx < totalInBatch) {
         if (abortRequested) throw new Error('Paused/Cancelled by user');
 
         const item = batch.items[idx];
+        const expectedDesc = String(item.descripcion || '').trim().slice(0, MAX_DESC_LENGTH);
         const pct = Math.round((idx / totalInBatch) * 100);
 
-        renderHud({
-          title: `RECON Bridge — Guía ${batchIdx + 1} of ${state.totalBatches}`,
-          subtitle: `Adding item ${idx + 1} of ${totalInBatch}: ${String(item.descripcion || '').slice(0, 42)}...`,
-          progressPct: pct,
-          badgeColor: '#0d6efd',
-          warnings: state.warnings,
-          buttons: [
-            {
-              label: 'Abort',
-              bg: '#dc3545',
-              onClick: async () => {
-                abortRequested = true;
-                state.status = 'cancelled';
-                await saveState(state);
-                removeHud();
+        let saved = false;
+        let lastErrMsg = '';
+
+        for (let attempt = 1; attempt <= MAX_ITEM_RETRIES + 1 && !saved; attempt++) {
+          if (abortRequested) throw new Error('Paused/Cancelled by user');
+
+          renderHud({
+            title: `RECON Bridge — Guía ${batchIdx + 1} of ${state.totalBatches}`,
+            subtitle: `Adding item ${idx + 1} of ${totalInBatch}${attempt > 1 ? ` (retry ${attempt - 1}/${MAX_ITEM_RETRIES})` : ''}: ${expectedDesc.slice(0, 42)}...`,
+            progressPct: pct,
+            badgeColor: attempt > 1 ? '#d97706' : '#0d6efd',
+            warnings: state.warnings,
+            buttons: [
+              {
+                label: 'Abort',
+                bg: '#dc3545',
+                onClick: async () => {
+                  abortRequested = true;
+                  state.status = 'cancelled';
+                  state.inFlightItem = null;
+                  await saveState(state);
+                  removeHud();
+                }
+              }
+            ]
+          });
+
+          // Wait for any in-flight ASP.NET async postback to settle before touching the UI
+          await waitForPageIdle(15000);
+          const rowCountBefore = getDetailRowCount();
+
+          // 1. Click "+ Nueva Linea de Detalle" if modal isn't already open
+          const descCheck = document.querySelector(SELECTORS.descInput);
+          if (!isVisible(descCheck)) {
+            const triggerBtn = await waitForCondition(() => {
+              if (isAspNetBusy()) return null;
+              const b = document.querySelector(SELECTORS.openModalBtn);
+              return (isVisible(b) && !b.disabled) ? b : null;
+            }, 12000);
+            triggerBtn.click();
+          }
+
+          // 2. Wait for Detalle Item modal input to become visible and settle
+          const descEl = await waitForCondition(() => {
+            if (isAspNetBusy()) return null;
+            const el = document.querySelector(SELECTORS.descInput);
+            return isVisible(el) ? el : null;
+          }, 12000);
+          await sleep(180);
+
+          // 3. Populate modal inputs (enforcing 70-char Description limit)
+          setInputValue(descEl, expectedDesc);
+
+          const lineIdEl = document.querySelector(SELECTORS.lineIdInput);
+          if (lineIdEl) {
+            const numericId = String(item.idInternoLinea || (idx + 1)).replace(/\D+/g, '') || String(idx + 1);
+            setInputValue(lineIdEl, numericId);
+          }
+
+          const priceEl = document.querySelector(SELECTORS.priceInput);
+          if (priceEl) setInputValue(priceEl, item.precio != null ? String(item.precio) : '0');
+
+          const qtyEl = document.querySelector(SELECTORS.qtyInput);
+          if (qtyEl) setInputValue(qtyEl, item.cantidad != null ? String(item.cantidad) : '1');
+
+          const unitEl = document.querySelector(SELECTORS.unitSelect);
+          if (unitEl) {
+            const ok = setSelectValue(unitEl, item.unidad || '1', item.unidadLabel || 'UNIDAD');
+            if (!ok) {
+              state.warnings = state.warnings || [];
+              const warnMsg = `Line ${idx + 1}: Unit "${item.unidadLabel || item.unidad}" defaulted`;
+              if (!state.warnings.includes(warnMsg)) state.warnings.push(warnMsg);
+            }
+          }
+
+          const obsEl = document.querySelector(SELECTORS.obsTextarea);
+          if (obsEl) setInputValue(obsEl, item.observacion || '');
+
+          // Re-verify description wasn't cleared by a late modal-open handler
+          await sleep(150);
+          const descNow = document.querySelector(SELECTORS.descInput);
+          if (descNow && String(descNow.value || '').trim() !== expectedDesc) {
+            setInputValue(descNow, expectedDesc);
+            await sleep(100);
+          }
+
+          // 4. Record in-flight item (DO NOT advance currentItemIndex until save is verified!)
+          state.inFlightItem = { index: idx, rowCountBefore, startedAt: Date.now() };
+          await saveState(state);
+
+          const saveBtn = await waitForCondition(() => {
+            if (isAspNetBusy()) return null;
+            const b = document.querySelector(SELECTORS.saveItemBtn);
+            return (isVisible(b) && !b.disabled) ? b : null;
+          }, 8000);
+          saveBtn.click();
+
+          // 5. Wait for modal to close, page idle, AND table row count to increment
+          try {
+            await waitForCondition(() => {
+              if (isAspNetBusy()) return false;
+              const modalOpen = isVisible(document.querySelector(SELECTORS.descInput));
+              if (modalOpen) return false;
+              const afterCount = getDetailRowCount();
+              if (rowCountBefore !== null && afterCount !== null) {
+                return afterCount > rowCountBefore;
+              }
+              // Fallback only if Detalle table could not be detected in DOM
+              return true;
+            }, 15000, 150);
+
+            saved = true;
+            state.inFlightItem = null;
+            idx += 1;
+            state.currentItemIndex = idx;
+            await saveState(state);
+            await sleep(delayMs);
+          } catch (waitErr) {
+            await waitForPageIdle(5000);
+            const afterCount = getDetailRowCount();
+            if (rowCountBefore !== null && afterCount !== null && afterCount > rowCountBefore) {
+              // Row actually landed right at the boundary — treat as saved, do not retry!
+              saved = true;
+              state.inFlightItem = null;
+              idx += 1;
+              state.currentItemIndex = idx;
+              await saveState(state);
+              await sleep(delayMs);
+            } else {
+              const uiErr = findVisibleErrorText();
+              lastErrMsg = uiErr || waitErr.message || 'Row was not added to Detalle table';
+              state.inFlightItem = null;
+              await saveState(state);
+              if (attempt <= MAX_ITEM_RETRIES) {
+                await sleep(Math.max(delayMs, 800));
               }
             }
-          ]
-        });
-
-        // 1. Click "+ Nueva Linea de Detalle" if modal isn't already open
-        const descCheck = document.querySelector(SELECTORS.descInput);
-        if (!isVisible(descCheck)) {
-          const triggerBtn = await waitForCondition(() => {
-            const b = document.querySelector(SELECTORS.openModalBtn);
-            return isVisible(b) ? b : null;
-          }, 10000);
-          triggerBtn.click();
-        }
-
-        // 2. Wait for Detalle Item modal input to become visible
-        const descEl = await waitForCondition(() => {
-          const el = document.querySelector(SELECTORS.descInput);
-          return isVisible(el) ? el : null;
-        }, 10000);
-
-        // 3. Populate modal inputs
-        setInputValue(descEl, String(item.descripcion || '').slice(0, 80));
-
-        const lineIdEl = document.querySelector(SELECTORS.lineIdInput);
-        if (lineIdEl) {
-          const numericId = String(item.idInternoLinea || (idx + 1)).replace(/\D+/g, '') || String(idx + 1);
-          setInputValue(lineIdEl, numericId);
-        }
-
-        const priceEl = document.querySelector(SELECTORS.priceInput);
-        if (priceEl) setInputValue(priceEl, item.precio != null ? String(item.precio) : '0');
-
-        const qtyEl = document.querySelector(SELECTORS.qtyInput);
-        if (qtyEl) setInputValue(qtyEl, item.cantidad != null ? String(item.cantidad) : '1');
-
-        const unitEl = document.querySelector(SELECTORS.unitSelect);
-        if (unitEl) {
-          const ok = setSelectValue(unitEl, item.unidad || '1', item.unidadLabel || 'UNIDAD');
-          if (!ok) {
-            state.warnings = state.warnings || [];
-            state.warnings.push(`Line ${idx + 1}: Unit "${item.unidadLabel || item.unidad}" defaulted`);
           }
         }
 
-        const obsEl = document.querySelector(SELECTORS.obsTextarea);
-        if (obsEl) setInputValue(obsEl, item.observacion || '');
-
-        // 4. Advance index in storage BEFORE clicking submit (handles ASP.NET postback reloads!)
-        idx += 1;
-        state.currentItemIndex = idx;
-        await saveState(state);
-
-        await sleep(120);
-        const saveBtn = await waitForCondition(() => {
-          const b = document.querySelector(SELECTORS.saveItemBtn);
-          return isVisible(b) ? b : null;
-        }, 6000);
-        saveBtn.click();
-
-        // 5. Wait for modal to close (AJAX path). If full page reload occurs, script re-enters on load at idx!
-        await waitForCondition(() => !isVisible(document.querySelector(SELECTORS.descInput)), 12000);
-        await sleep(delayMs);
+        if (!saved) {
+          throw new Error(`Item ${idx + 1} failed to save after ${MAX_ITEM_RETRIES + 1} attempt(s): ${lastErrMsg}`);
+        }
       }
 
       // All items in this batch (<= 60) are added — apply Referencias
+      await waitForPageIdle(8000);
       await applyReferenciasIfNeeded(state, delayMs);
+
+      const finalRowCount = getDetailRowCount();
+      const addedCount = (startingRowCount !== null && finalRowCount !== null)
+        ? (finalRowCount - startingRowCount)
+        : null;
 
       // Check whether more batches (>60 lines total) remain
       if (batchIdx + 1 < state.totalBatches) {
         state.currentBatchIndex = batchIdx + 1;
         state.currentItemIndex = 0;
+        state.inFlightItem = null;
         state.headerApplied = false;
         state.refsApplied = false;
         state.status = 'paused_between_guias';
@@ -442,15 +604,20 @@
         showPausedBetweenGuiasHud(state);
       } else {
         state.status = 'completed';
+        state.inFlightItem = null;
         await saveState(state);
+        const countMismatch = (finalRowCount !== null && finalRowCount < totalInBatch);
+        const summaryMsg = finalRowCount !== null
+          ? `Verified ${finalRowCount} row(s) in table (sent ${totalInBatch}${addedCount !== null ? `, +${addedCount} this run` : ''}) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`
+          : `Populated ${totalInBatch} line(s) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`;
         renderHud({
-          title: 'RECON Bridge — Completed!',
-          subtitle: `Populated ${totalInBatch} line(s) for Guía ${batchIdx + 1} of ${state.totalBatches}. Review totals, emit manually to S.I.I., and save the Guía No in RECON ERP.`,
+          title: countMismatch ? 'RECON Bridge — Check Row Count!' : 'RECON Bridge — Completed!',
+          subtitle: summaryMsg,
           progressPct: 100,
-          badgeColor: '#198754',
+          badgeColor: countMismatch ? '#d97706' : '#198754',
           warnings: state.warnings,
           buttons: [
-            { label: 'Done (Close)', bg: '#198754', onClick: removeHud }
+            { label: 'Done (Close)', bg: countMismatch ? '#d97706' : '#198754', onClick: removeHud }
           ]
         });
       }

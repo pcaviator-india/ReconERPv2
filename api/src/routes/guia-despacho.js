@@ -415,7 +415,7 @@ router.post('/logs', authenticateToken, requirePermission('guia_despacho', 'edit
           it.product_id || null,
           it.geo || null,
           it.pn || null,
-          String(it.descripcion || '').trim().slice(0, 80) || 'ITEM',
+          String(it.descripcion || '').trim().slice(0, 70) || 'ITEM',
           Number(it.cantidad) || 1,
           String(it.unidad || '1'),
           Number(it.precio) || 0,
