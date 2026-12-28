@@ -1,7 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requireRole } = require('../middleware/auth');
 
 /**
  * GET /api/v1/movements
@@ -70,6 +70,209 @@ router.get('/', authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error('Get movements error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * PATCH /api/v1/movements/bulk-site
+ * Admin only: update the source site (inventory_movements.site) for multiple movements.
+ * Body: { movementIds: string[], site: string }
+ */
+router.patch('/bulk-site', authenticateToken, requireRole('admin'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { movementIds, site } = req.body || {};
+    const cleanSite = String(site || '').trim();
+
+    if (!cleanSite) {
+      return res.status(400).json({ status: 'error', message: 'Target site is required' });
+    }
+    if (!Array.isArray(movementIds) || movementIds.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'At least one movementId is required' });
+    }
+
+    const cleanIds = Array.from(new Set(movementIds.map(id => String(id || '').trim()).filter(Boolean)));
+    if (!cleanIds.length) {
+      return res.status(400).json({ status: 'error', message: 'No valid movementIds provided' });
+    }
+
+    // Batch in chunks to stay well within SQLite/D1 bound parameter limits
+    const chunkSize = 100;
+    let updated = 0;
+    for (let i = 0; i < cleanIds.length; i += chunkSize) {
+      const chunk = cleanIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(',');
+      const stmt = await db.prepare(`
+        UPDATE inventory_movements SET site = ? WHERE movement_id IN (${placeholders})
+      `);
+      const result = await stmt.bind(cleanSite, ...chunk).run();
+      updated += Number((result && (result.changes ?? result.meta?.changes)) || 0);
+    }
+
+    res.json({
+      status: 'success',
+      updated,
+      site: cleanSite,
+      message: `Updated source site to "${cleanSite}" for ${updated} movement(s)`
+    });
+  } catch (err) {
+    console.error('Bulk update movement site error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * PATCH /api/v1/movements/group
+ * Admin only: edit full movement details (header + line items) for a single row or a multi-row movement group.
+ * Body: {
+ *   primaryMovementId: string,
+ *   applyHeaderToAll: boolean,
+ *   header: { site, sector, person, maquina, generador, vehiculo, condition, comments },
+ *   items: [{ movementId, geo, type, qty }]
+ * }
+ */
+router.patch('/group', authenticateToken, requireRole('admin'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const { primaryMovementId, applyHeaderToAll = true, header = {}, items = [] } = req.body || {};
+    const primaryId = String(primaryMovementId || '').trim();
+
+    if (!primaryId) {
+      return res.status(400).json({ status: 'error', message: 'primaryMovementId is required' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'At least one item is required' });
+    }
+
+    const cleanHeader = {
+      site: String(header.site ?? '').trim(),
+      sector: String(header.sector ?? '').trim(),
+      person: String(header.person ?? '').trim(),
+      maquina: String(header.maquina ?? '').trim(),
+      generador: String(header.generador ?? '').trim(),
+      vehiculo: String(header.vehiculo ?? '').trim(),
+      condition: String(header.condition ?? '').trim(),
+      comments: String(header.comments ?? '').trim()
+    };
+
+    if (!cleanHeader.site) {
+      return res.status(400).json({ status: 'error', message: 'Source site is required' });
+    }
+
+    // Validate every item before writing
+    const cleanItems = [];
+    for (const it of items) {
+      const movId = String(it.movementId || '').trim();
+      const geo = String(it.geo || '').trim();
+      const type = String(it.type || '').trim().toUpperCase();
+      const qty = Number(it.qty);
+
+      if (!movId || !geo) {
+        return res.status(400).json({ status: 'error', message: 'Each item must have movementId and geo' });
+      }
+      if (!['ISSUE', 'RETURN'].includes(type)) {
+        return res.status(400).json({ status: 'error', message: `Invalid movement type "${type}" for ${movId}` });
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        return res.status(400).json({ status: 'error', message: `Quantity must be greater than 0 for ${movId}` });
+      }
+
+      cleanItems.push({ movementId: movId, geo, type, qty });
+    }
+
+    let updated = 0;
+    for (const it of cleanItems) {
+      const existsStmt = await db.prepare(`SELECT movement_id FROM inventory_movements WHERE movement_id = ?`);
+      const existing = await existsStmt.bind(it.movementId).first();
+      if (!existing) {
+        return res.status(404).json({ status: 'error', message: `Movement ${it.movementId} not found` });
+      }
+
+      const updateHeader = applyHeaderToAll || it.movementId === primaryId;
+      if (updateHeader) {
+        const stmt = await db.prepare(`
+          UPDATE inventory_movements
+          SET geo = ?, type = ?, qty = ?, quantity = ?,
+              site = ?, sector = ?, person = ?, maquina = ?,
+              generador = ?, vehiculo = ?, condition = ?, comments = ?
+          WHERE movement_id = ?
+        `);
+        await stmt.bind(
+          it.geo, it.type, it.qty, it.qty,
+          cleanHeader.site, cleanHeader.sector, cleanHeader.person, cleanHeader.maquina,
+          cleanHeader.generador, cleanHeader.vehiculo, cleanHeader.condition, cleanHeader.comments,
+          it.movementId
+        ).run();
+
+        // Keep item_status in sync for ISSUE rows
+        if (it.type === 'ISSUE') {
+          const statusStmt = await db.prepare(`
+            UPDATE item_status
+            SET status = 'IN_USE', person = ?, sector = ?, condition = ?
+            WHERE geo = ?
+          `);
+          await statusStmt.bind(cleanHeader.person, cleanHeader.sector, cleanHeader.condition, it.geo).run();
+        }
+      } else {
+        const stmt = await db.prepare(`
+          UPDATE inventory_movements
+          SET geo = ?, type = ?, qty = ?, quantity = ?
+          WHERE movement_id = ?
+        `);
+        await stmt.bind(it.geo, it.type, it.qty, it.qty, it.movementId).run();
+      }
+
+      updated++;
+    }
+
+    res.json({
+      status: 'success',
+      updated,
+      applyHeaderToAll: !!applyHeaderToAll,
+      header: cleanHeader,
+      items: cleanItems,
+      message: `Updated ${updated} movement row(s)`
+    });
+  } catch (err) {
+    console.error('Update movement group error:', err);
+    res.status(500).json({ status: 'error', message: 'Internal server error' });
+  }
+});
+
+/**
+ * PATCH /api/v1/movements/:movementId/site
+ * Admin only: update the source site (inventory_movements.site) for a single movement.
+ * Body: { site: string }
+ */
+router.patch('/:movementId/site', authenticateToken, requireRole('admin'), async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const movementId = String(req.params.movementId || '').trim();
+    const cleanSite = String((req.body && req.body.site) || '').trim();
+
+    if (!movementId || !cleanSite) {
+      return res.status(400).json({ status: 'error', message: 'movementId and site are required' });
+    }
+
+    const existsStmt = await db.prepare(`SELECT movement_id, site FROM inventory_movements WHERE movement_id = ?`);
+    const existing = await existsStmt.bind(movementId).first();
+    if (!existing) {
+      return res.status(404).json({ status: 'error', message: 'Movement not found' });
+    }
+
+    const updateStmt = await db.prepare(`UPDATE inventory_movements SET site = ? WHERE movement_id = ?`);
+    await updateStmt.bind(cleanSite, movementId).run();
+
+    res.json({
+      status: 'success',
+      movementId,
+      previousSite: existing.site || '',
+      site: cleanSite,
+      message: `Updated source site to "${cleanSite}"`
+    });
+  } catch (err) {
+    console.error('Update movement site error:', err);
     res.status(500).json({ status: 'error', message: 'Internal server error' });
   }
 });

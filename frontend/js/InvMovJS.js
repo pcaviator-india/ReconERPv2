@@ -820,28 +820,77 @@ function clearCart(){
 // HELPER: FORCE SITE SELECTION IF MISSING
 // =====================
 async function ensureUserSite() {
-  let secureUserRaw = localStorage.getItem("recon_user_secure");
-  let currentUser = secureUserRaw ? JSON.parse(secureUserRaw) : {};
-
-  // If user has a valid site set, return it directly
-  if (currentUser && currentUser.site && currentUser.site.trim() !== "") {
-    return currentUser.site;
+  let currentUser = {};
+  try {
+    const secureUserRaw = localStorage.getItem("recon_user_secure");
+    currentUser = secureUserRaw ? JSON.parse(secureUserRaw) : {};
+  } catch (e) {
+    console.warn("ensureUserSite: failed to parse recon_user_secure", e);
   }
 
-  // Define your system's valid locations/sites here
-  const availableSites = {
-    "Store": "Store / Bodega Principal",
-    "Workshop": "Workshop / Taller",
-    "Manto Verde": "Manto Verde"
-  };
+  // Prefer the assigned user site from storage or window.currentUser
+  const assignedSite = String(
+    (currentUser && currentUser.site) ||
+    (window.currentUser && window.currentUser.site) ||
+    ""
+  ).trim();
+  if (assignedSite) {
+    return assignedSite;
+  }
 
-  // Force SweetAlert Selection Modal
+  // Reuse a site selected earlier in this page session (without overwriting recon_user_secure)
+  if (window._sessionSelectedSite && window._sessionSelectedSite.trim() !== "") {
+    return window._sessionSelectedSite.trim();
+  }
+
+  // Dynamically load all valid sites from cache, falling back to getSiteData()
+  let siteNames = [];
+  const cachedSites = (window.CachedDataVal && Array.isArray(window.CachedDataVal.sites))
+    ? window.CachedDataVal.sites
+    : (Array.isArray(window.cachedSites) ? window.cachedSites : []);
+
+  siteNames = cachedSites
+    .map(site => String(typeof site === "string" ? site : (site && site.name) || "").trim())
+    .filter(Boolean);
+
+  if (!siteNames.length) {
+    try {
+      siteNames = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(sites => {
+            const names = (sites || [])
+              .map(site => String(typeof site === "string" ? site : (site && site.name) || "").trim())
+              .filter(Boolean);
+            resolve(names);
+          })
+          .withFailureHandler(reject)
+          .getSiteData();
+      });
+    } catch (err) {
+      console.error("ensureUserSite: could not load sites from server:", err);
+    }
+  }
+
+  // Build inputOptions from all loaded sites (unique, sorted)
+  const availableSites = {};
+  Array.from(new Set(siteNames))
+    .sort((a, b) => a.localeCompare(b))
+    .forEach(name => {
+      availableSites[name] = name;
+    });
+
+  if (!Object.keys(availableSites).length) {
+    throw new Error("Could not load site list. Please refresh and try again.");
+  }
+
+  // Force SweetAlert selection modal with NO default pre-selection
   const { value: selectedSite } = await Swal.fire({
     title: 'Ubicación no encontrada',
     text: 'Su sesión de usuario no tiene un sitio asignado. Por favor, seleccione su ubicación operativa actual:',
     icon: 'warning',
     input: 'select',
     inputOptions: availableSites,
+    inputValue: '',
     inputPlaceholder: 'Seleccione Sitio...',
     showCancelButton: false,
     allowOutsideClick: false,
@@ -858,10 +907,8 @@ async function ensureUserSite() {
   });
 
   if (selectedSite) {
-    // Save the selected site to the secure user object locally so they aren't prompted again this session
-    currentUser.site = selectedSite;
-    localStorage.setItem("recon_user_secure", JSON.stringify(currentUser));
-    return selectedSite;
+    window._sessionSelectedSite = String(selectedSite).trim();
+    return window._sessionSelectedSite;
   }
 
   throw new Error("Site selection is required.");
@@ -2820,6 +2867,17 @@ function applyDailyFilters() {
 
 function renderDailyTableAndKPIs(records) {
   const tbody = document.getElementById("dailyMovementsTableBody");
+  const isAdmin = isCurrentUserAdmin();
+  window._lastFilteredMovements = Array.isArray(records) ? records : [];
+
+  const bulkSiteBtn = document.getElementById("adminBulkChangeSiteBtn");
+  if (bulkSiteBtn) {
+    bulkSiteBtn.style.display = isAdmin && records.length > 0 ? "inline-block" : "none";
+  }
+
+  document.querySelectorAll(".daily-admin-col").forEach(el => {
+    el.style.display = isAdmin ? "" : "none";
+  });
   
   // Calculate KPIs
   let totalIssued = 0;
@@ -2839,7 +2897,7 @@ function renderDailyTableAndKPIs(records) {
   document.getElementById("daily_kpi_returned").textContent = totalReturned;
 
   if (records.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="12" class="text-center py-4 text-muted">No movements found for the selected filter.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="13" class="text-center py-4 text-muted">No movements found for the selected filter.</td></tr>`;
     return;
   }
 
@@ -2883,8 +2941,530 @@ function renderDailyTableAndKPIs(records) {
         <td data-label="Comments"><small class="text-truncate d-inline-block" style="max-width: 120px;">${r.comments || "-"}</small></td>
         <td data-label="PDF" class="text-center">${pdfCell}</td>
         <td data-label="Return" class="text-center">${returnCell}</td>
+        <td data-label="Edit" class="daily-admin-col text-center" style="${isAdmin ? "" : "display:none;"}">
+          ${isAdmin && r.movementId ? `<button type="button" class="btn btn-sm btn-outline-primary" title="Edit Movement (Admin)" onclick="openEditMovementModal('${escAttr(r.movementId)}')"><i class="bi bi-pencil-square"></i></button>` : ""}
+        </td>
       </tr>`;
   }).join("");
+}
+
+function isCurrentUserAdmin() {
+  let user = null;
+  try {
+    user = JSON.parse(localStorage.getItem("recon_user_secure") || "null");
+  } catch (e) {}
+  if (!user && window.currentUser) user = window.currentUser;
+  return String((user && user.role) || "").trim().toLowerCase() === "admin";
+}
+
+async function getAllMovementSiteNames() {
+  const cachedSites = (window.CachedDataVal && Array.isArray(window.CachedDataVal.sites))
+    ? window.CachedDataVal.sites
+    : (Array.isArray(window.cachedSites) ? window.cachedSites : []);
+
+  let siteNames = cachedSites
+    .map(site => String(typeof site === "string" ? site : (site && site.name) || "").trim())
+    .filter(Boolean);
+
+  if (!siteNames.length) {
+    siteNames = await new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(sites => {
+          const names = (sites || [])
+            .map(site => String(typeof site === "string" ? site : (site && site.name) || "").trim())
+            .filter(Boolean);
+          resolve(names);
+        })
+        .withFailureHandler(reject)
+        .getSiteData();
+    });
+  }
+
+  return Array.from(new Set(siteNames)).sort((a, b) => a.localeCompare(b));
+}
+
+function getMovementsApiBase() {
+  if (typeof API_BASE_URL !== "undefined" && API_BASE_URL) {
+    return API_BASE_URL.replace(/\/+$/, "");
+  }
+  if (window.RECON_API_BASE_URL) {
+    return String(window.RECON_API_BASE_URL).replace(/\/+$/, "");
+  }
+  return "/api/v1";
+}
+
+function getMovementsAuthHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  const token = (window.RECON_API && typeof window.RECON_API.getToken === "function")
+    ? window.RECON_API.getToken()
+    : null;
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return headers;
+}
+
+async function adminEditMovementSite(movementId, currentSite) {
+  if (!isCurrentUserAdmin() || !movementId) return;
+
+  let siteNames = [];
+  try {
+    siteNames = await getAllMovementSiteNames();
+  } catch (err) {
+    console.error("adminEditMovementSite: failed to load sites", err);
+    Swal.fire("Error", "Could not load site list.", "error");
+    return;
+  }
+
+  const inputOptions = {};
+  siteNames.forEach(name => { inputOptions[name] = name; });
+
+  const { value: newSite } = await Swal.fire({
+    title: "Change Source Site",
+    html: `<div class="small text-muted mb-2">Movement: <strong>${movementId}</strong><br>Current Source: <strong>${currentSite || "(empty)"}</strong></div>`,
+    input: "select",
+    inputOptions,
+    inputValue: inputOptions[currentSite] ? currentSite : "",
+    inputPlaceholder: "Select new site...",
+    showCancelButton: true,
+    confirmButtonText: "Update Site",
+    inputValidator: (value) => {
+      if (!value) return "Please select a site.";
+    }
+  });
+
+  if (!newSite || newSite === currentSite) return;
+
+  try {
+    const url = `${getMovementsApiBase()}/movements/${encodeURIComponent(movementId)}/site`;
+    const resp = await fetch(url, {
+      method: "PATCH",
+      headers: getMovementsAuthHeaders(),
+      body: JSON.stringify({ site: newSite })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.message || ("HTTP " + resp.status));
+    }
+
+    // Update local cache so table & filter reflect the change immediately
+    const cached = (allMovementsCache || []).find(m => m.movementId === movementId);
+    if (cached) cached.site = newSite;
+    applyLiveFilters();
+
+    Swal.fire({
+      icon: "success",
+      title: "Updated",
+      text: data.message || `Source site changed to "${newSite}".`,
+      timer: 1800,
+      showConfirmButton: false
+    });
+  } catch (err) {
+    console.error("adminEditMovementSite failed:", err);
+    Swal.fire("Error", err.message || "Failed to update source site.", "error");
+  }
+}
+
+async function adminBulkChangeMovementSite() {
+  if (!isCurrentUserAdmin()) return;
+
+  const visible = Array.isArray(window._lastFilteredMovements) ? window._lastFilteredMovements : [];
+  const movementIds = Array.from(new Set(visible.map(r => r.movementId).filter(Boolean)));
+  if (!movementIds.length) {
+    Swal.fire("Info", "No movements currently displayed to update.", "info");
+    return;
+  }
+
+  let siteNames = [];
+  try {
+    siteNames = await getAllMovementSiteNames();
+  } catch (err) {
+    console.error("adminBulkChangeMovementSite: failed to load sites", err);
+    Swal.fire("Error", "Could not load site list.", "error");
+    return;
+  }
+
+  const inputOptions = {};
+  siteNames.forEach(name => { inputOptions[name] = name; });
+
+  const { value: newSite } = await Swal.fire({
+    title: "Bulk Change Source Site",
+    html: `<div class="small text-muted mb-2">This will update the <strong>Source</strong> site for <strong>${movementIds.length}</strong> currently filtered movement(s).</div>`,
+    input: "select",
+    inputOptions,
+    inputValue: "",
+    inputPlaceholder: "Select target site...",
+    showCancelButton: true,
+    confirmButtonText: `Update ${movementIds.length} Movement(s)`,
+    confirmButtonColor: "#d97706",
+    inputValidator: (value) => {
+      if (!value) return "Please select a site.";
+    }
+  });
+
+  if (!newSite) return;
+
+  try {
+    const url = `${getMovementsApiBase()}/movements/bulk-site`;
+    const resp = await fetch(url, {
+      method: "PATCH",
+      headers: getMovementsAuthHeaders(),
+      body: JSON.stringify({ movementIds, site: newSite })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.message || ("HTTP " + resp.status));
+    }
+
+    const idSet = new Set(movementIds);
+    (allMovementsCache || []).forEach(m => {
+      if (idSet.has(m.movementId)) m.site = newSite;
+    });
+    applyLiveFilters();
+
+    Swal.fire({
+      icon: "success",
+      title: "Updated",
+      text: data.message || `Updated ${movementIds.length} movement(s) to "${newSite}".`
+    });
+  } catch (err) {
+    console.error("adminBulkChangeMovementSite failed:", err);
+    Swal.fire("Error", err.message || "Failed to update source sites.", "error");
+  }
+}
+
+function getBaseMovementId(movId) {
+  return String(movId || "").trim().replace(/-\d+$/, "");
+}
+
+function populateEditMovSelect(id, values, currentValue, includeBlank = true) {
+  const el = document.getElementById(id);
+  if (!el) return;
+
+  const unique = Array.from(new Set((values || []).map(v => String(v || "").trim()).filter(Boolean)));
+  const current = String(currentValue || "").trim();
+  if (current && !unique.some(v => v.toLowerCase() === current.toLowerCase())) {
+    unique.unshift(current);
+  }
+
+  let html = includeBlank ? `<option value="">-- Select --</option>` : "";
+  html += unique.map(v => {
+    const escaped = v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<option value="${escaped}">${escaped}</option>`;
+  }).join("");
+  el.innerHTML = html;
+
+  // Match case-insensitively
+  const matched = Array.from(el.options).find(opt => opt.value.toLowerCase() === current.toLowerCase());
+  el.value = matched ? matched.value : "";
+}
+
+async function openEditMovementModal(movementId) {
+  if (!isCurrentUserAdmin() || !movementId) return;
+
+  const primary = (allMovementsCache || []).find(m => m.movementId === movementId);
+  if (!primary) {
+    Swal.fire("Error", "Movement not found in cache. Please refresh.", "error");
+    return;
+  }
+
+  const baseId = getBaseMovementId(movementId);
+  const groupRows = (allMovementsCache || [])
+    .filter(m => getBaseMovementId(m.movementId) === baseId)
+    .sort((a, b) => String(a.movementId).localeCompare(String(b.movementId)));
+
+  let siteNames = [];
+  try {
+    siteNames = await getAllMovementSiteNames();
+  } catch (err) {
+    console.error("openEditMovementModal: failed to load sites", err);
+  }
+
+  const valData = (window.movementValCache && window.movementValCache.data) || {};
+  const peopleNames = (window.peopleData || [])
+    .map(p => String(p.name || "").trim())
+    .filter(Boolean);
+
+  document.getElementById("editMovPrimaryId").value = primary.movementId;
+  document.getElementById("editMovGroupLabel").textContent =
+    groupRows.length > 1
+      ? `${baseId} (${groupRows.length} items in this group)`
+      : primary.movementId;
+
+  const groupNotice = document.getElementById("editMovGroupNotice");
+  const applyAllCheckbox = document.getElementById("editMovApplyHeaderAll");
+  const applyAllLabel = document.getElementById("editMovApplyHeaderAllLabel");
+  if (groupRows.length > 1) {
+    groupNotice.style.display = "block";
+    applyAllCheckbox.checked = true;
+    applyAllLabel.textContent = `Apply header changes to all ${groupRows.length} items in ${baseId}`;
+  } else {
+    groupNotice.style.display = "none";
+    applyAllCheckbox.checked = true;
+  }
+
+  populateEditMovSelect("editMovSite", siteNames, primary.site, false);
+  populateEditMovSelect("editMovSector", siteNames.length ? siteNames : (valData.Sector || []), primary.sector, true);
+  populateEditMovSelect("editMovPerson", peopleNames, primary.person, true);
+  populateEditMovSelect("editMovMaquina", valData.Maquina || [], primary.maquina, true);
+  populateEditMovSelect("editMovGenerador", valData.Generador || [], primary.generador, true);
+  populateEditMovSelect("editMovVehiculo", valData.Vehiculo || [], primary.vehiculo, true);
+  populateEditMovSelect("editMovCondition", ["Consumable", "Returnable", "Good"], primary.condition || "Consumable", false);
+  document.getElementById("editMovComments").value = primary.comments || "";
+
+  const escHtml = s => String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  const itemsBody = document.getElementById("editMovItemsBody");
+  itemsBody.innerHTML = groupRows.map(r => {
+    const isClicked = r.movementId === primary.movementId;
+    const desc = r.descEn || r.descEs || "-";
+    const rowType = String(r.type || "ISSUE").toUpperCase();
+    return `
+      <tr class="${isClicked ? "table-primary" : ""}" data-movement-id="${escHtml(r.movementId)}">
+        <td class="small text-nowrap">${escHtml(r.movementId)}</td>
+        <td>
+          <input type="text" class="form-control form-control-sm edit-mov-geo" value="${escHtml(r.itemGeo)}">
+        </td>
+        <td class="small text-muted" style="max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(desc)}">${escHtml(desc)}</td>
+        <td>
+          <select class="form-select form-select-sm edit-mov-type">
+            <option value="ISSUE" ${rowType === "ISSUE" ? "selected" : ""}>ISSUE</option>
+            <option value="RETURN" ${rowType === "RETURN" ? "selected" : ""}>RETURN</option>
+          </select>
+        </td>
+        <td>
+          <input type="number" min="1" step="1" class="form-control form-control-sm edit-mov-qty" value="${Number(r.qty) || 1}">
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+  const modalEl = document.getElementById("editMovementModal");
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  modal.show();
+}
+
+async function saveEditMovementModal() {
+  if (!isCurrentUserAdmin()) return;
+
+  const primaryMovementId = document.getElementById("editMovPrimaryId").value;
+  const applyHeaderToAll = document.getElementById("editMovApplyHeaderAll").checked;
+  const saveBtn = document.getElementById("editMovSaveBtn");
+
+  const header = {
+    site: document.getElementById("editMovSite").value.trim(),
+    sector: document.getElementById("editMovSector").value.trim(),
+    person: document.getElementById("editMovPerson").value.trim(),
+    maquina: document.getElementById("editMovMaquina").value.trim(),
+    generador: document.getElementById("editMovGenerador").value.trim(),
+    vehiculo: document.getElementById("editMovVehiculo").value.trim(),
+    condition: document.getElementById("editMovCondition").value.trim(),
+    comments: document.getElementById("editMovComments").value.trim()
+  };
+
+  if (!header.site) {
+    Swal.fire("Validation", "Source Site is required.", "warning");
+    return;
+  }
+
+  const rows = Array.from(document.querySelectorAll("#editMovItemsBody tr"));
+  const items = [];
+  for (const tr of rows) {
+    const movementId = tr.getAttribute("data-movement-id") || "";
+    const geo = (tr.querySelector(".edit-mov-geo")?.value || "").trim();
+    const type = (tr.querySelector(".edit-mov-type")?.value || "ISSUE").toUpperCase();
+    const qty = Number(tr.querySelector(".edit-mov-qty")?.value);
+
+    if (!geo) {
+      Swal.fire("Validation", `GEO cannot be empty for ${movementId}.`, "warning");
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      Swal.fire("Validation", `Quantity must be greater than 0 for ${movementId}.`, "warning");
+      return;
+    }
+    items.push({ movementId, geo, type, qty });
+  }
+
+  const origHtml = saveBtn.innerHTML;
+  saveBtn.disabled = true;
+  saveBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span> Saving...`;
+
+  try {
+    const url = `${getMovementsApiBase()}/movements/group`;
+    const resp = await fetch(url, {
+      method: "PATCH",
+      headers: getMovementsAuthHeaders(),
+      body: JSON.stringify({ primaryMovementId, applyHeaderToAll, header, items })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.message || ("HTTP " + resp.status));
+    }
+
+    // Update local cache so table & KPIs refresh immediately
+    const invMap = {};
+    (window.fullInventory || []).forEach(p => {
+      if (p.geo) invMap[String(p.geo).trim().toUpperCase()] = p;
+    });
+
+    items.forEach(it => {
+      const cached = (allMovementsCache || []).find(m => m.movementId === it.movementId);
+      if (!cached) return;
+      cached.itemGeo = it.geo;
+      cached.type = it.type;
+      cached.qty = it.qty;
+
+      const inv = invMap[it.geo.toUpperCase()];
+      if (inv) {
+        cached.descEn = inv.en || cached.descEn;
+        cached.descEs = inv.es || cached.descEs;
+      }
+
+      if (applyHeaderToAll || it.movementId === primaryMovementId) {
+        cached.site = header.site;
+        cached.sector = header.sector;
+        cached.person = header.person;
+        cached.maquina = header.maquina;
+        cached.generador = header.generador;
+        cached.vehiculo = header.vehiculo;
+        cached.condition = header.condition;
+        cached.comments = header.comments;
+      }
+    });
+
+    applyLiveFilters();
+
+    // Refresh active assignments in background
+    google.script.run
+      .withSuccessHandler(data => { window.activeAssignmentsData = data || []; })
+      .getAllActiveAssignments();
+
+    const modalEl = document.getElementById("editMovementModal");
+    const modal = bootstrap.Modal.getInstance(modalEl);
+    if (modal) modal.hide();
+
+    Swal.fire({
+      icon: "success",
+      title: "Saved",
+      text: data.message || `Updated ${items.length} row(s).`,
+      timer: 1800,
+      showConfirmButton: false
+    });
+  } catch (err) {
+    console.error("saveEditMovementModal failed:", err);
+    Swal.fire("Error", err.message || "Failed to save movement changes.", "error");
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.innerHTML = origHtml;
+  }
+}
+
+async function exportMovementsToXlsx() {
+  const rows = Array.isArray(window._lastFilteredMovements) ? window._lastFilteredMovements : [];
+  if (!rows.length) {
+    Swal.fire("Info", "No visible movements to export.", "info");
+    return;
+  }
+  if (!window.ExcelJS) {
+    Swal.fire("Error", "ExcelJS library is not loaded. Please refresh the page.", "error");
+    return;
+  }
+
+  const workbook = new window.ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Movements");
+
+  const columns = [
+    { header: "Movement ID", key: "movementId", width: 20 },
+    { header: "Date", key: "dateStr", width: 13 },
+    { header: "Time", key: "timeStr", width: 11 },
+    { header: "Type", key: "type", width: 10 },
+    { header: "Item Code (GEO)", key: "itemGeo", width: 18 },
+    { header: "Description EN", key: "descEn", width: 32 },
+    { header: "Description ES", key: "descEs", width: 32 },
+    { header: "Qty", key: "qty", width: 8 },
+    { header: "Person", key: "person", width: 24 },
+    { header: "Source Site", key: "site", width: 18 },
+    { header: "Sector", key: "sector", width: 18 },
+    { header: "Maquina", key: "maquina", width: 16 },
+    { header: "Generador", key: "generador", width: 16 },
+    { header: "Vehiculo", key: "vehiculo", width: 16 },
+    { header: "Condition", key: "condition", width: 14 },
+    { header: "Comments", key: "comments", width: 30 }
+  ];
+  sheet.columns = columns;
+
+  // Header styling
+  const headerRow = sheet.getRow(1);
+  headerRow.eachCell(cell => {
+    cell.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 11 };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0D6EFD" } };
+    cell.alignment = { vertical: "middle", horizontal: "center" };
+    cell.border = {
+      top: { style: "thin", color: { argb: "FF0A58CA" } },
+      bottom: { style: "thin", color: { argb: "FF0A58CA" } },
+      left: { style: "thin", color: { argb: "FF0A58CA" } },
+      right: { style: "thin", color: { argb: "FF0A58CA" } }
+    };
+  });
+  headerRow.height = 24;
+
+  rows.forEach(r => {
+    sheet.addRow({
+      movementId: r.movementId || "",
+      dateStr: r.dateStr || "",
+      timeStr: r.timeStr || "",
+      type: r.type || "",
+      itemGeo: r.itemGeo || "",
+      descEn: r.descEn || "",
+      descEs: r.descEs || "",
+      qty: Number(r.qty) || 0,
+      person: r.person || "",
+      site: r.site || "",
+      sector: r.sector || "",
+      maquina: r.maquina || "",
+      generador: r.generador || "",
+      vehiculo: r.vehiculo || "",
+      condition: r.condition || "",
+      comments: r.comments || ""
+    });
+  });
+
+  // Auto-fit slightly based on content length
+  sheet.columns.forEach(col => {
+    let maxLen = col.header ? col.header.length : 10;
+    col.eachCell({ includeEmpty: false }, cell => {
+      const len = cell.value != null ? String(cell.value).length : 0;
+      if (len > maxLen) maxLen = len;
+    });
+    col.width = Math.min(Math.max(maxLen + 2, col.width || 10), 50);
+  });
+
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  sheet.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: 1, column: columns.length }
+  };
+
+  const fromDate = (document.getElementById("daily_filter_date_from")?.value || "all").trim();
+  const toDate = (document.getElementById("daily_filter_date_to")?.value || "all").trim();
+  const siteVal = (document.getElementById("daily_filter_site")?.value || "all").trim().replace(/\s+/g, "_");
+  const fileName = `movements_${fromDate}_to_${toDate}_${siteVal}.xlsx`;
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 async function openMovementPdf(pdfLink) {
