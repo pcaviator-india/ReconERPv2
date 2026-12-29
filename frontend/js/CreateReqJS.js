@@ -2232,6 +2232,12 @@ function continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSu
   });
 
   Promise.all(routingPromises).then(results => {
+    // Always restore #emailModal body/footer to preview mode because a previous
+    // submission overwrites .modal-body (destroying #emailPreview) and changes
+    // footer button text/visibility/onclick.
+    if (typeof window.resetEmailPreviewModal_ === 'function') {
+      window.resetEmailPreviewModal_();
+    }
     const previewContainer = document.getElementById('emailPreview');
     let fullHtml = `<div class="alert alert-info py-2 small mb-3" data-i18n="email_preview_title"></div>`;
 
@@ -2416,6 +2422,33 @@ function continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSu
   });
 };
 
+// Restore #emailModal to its clean preview state so subsequent previews never
+// show the previous "Requirements Generated!" success screen or wrong footer buttons.
+window.resetEmailPreviewModal_ = function() {
+  const modalBody = document.querySelector('#emailModal .modal-body');
+  const modalFooter = document.querySelector('#emailModal .modal-footer');
+  if (modalBody) {
+    modalBody.innerHTML =
+      '<div class="mb-3">' +
+        '<label class="form-label fw-bold" data-i18n="modal_body">Message Body:</label>' +
+        '<div id="emailPreview" contenteditable="true" style="border: 1px solid #ced4da; padding: 15px; min-height: 300px; border-radius: 5px; background: #fff;"></div>' +
+      '</div>';
+  }
+  if (modalFooter) {
+    const cancelBtn = modalFooter.querySelector('.btn-secondary');
+    if (cancelBtn) cancelBtn.style.display = '';
+  }
+  const btnFinal = document.getElementById('btnFinalConfirm');
+  if (btnFinal) {
+    btnFinal.disabled = false;
+    btnFinal.className = 'btn btn-success';
+    btnFinal.innerText = (typeof getI18nText === 'function' ? getI18nText('modal_send') : '') || 'Send & Save Order';
+    btnFinal.onclick = function() {
+      window.confirmAndSend();
+    };
+  }
+};
+
 window.showDirectSuccessUI = function(res, mainBtn) {
   const modalBody = document.querySelector('#emailModal .modal-body');
   const btnFinal = document.getElementById('btnConfirmSend') || document.getElementById('btnFinalConfirm');
@@ -2487,6 +2520,14 @@ window.confirmAndSend = function() {
   const shipmentCards = document.querySelectorAll('.shipment-group');
   const modalBody = document.querySelector('#emailModal .modal-body');
   const modalFooter = document.querySelector('#emailModal .modal-footer');
+
+  if (!shipmentCards.length) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = (typeof getI18nText === 'function' ? getI18nText('modal_send') : '') || 'Send & Save Order';
+    }
+    return;
+  }
   
   if (btn) {
     btn.disabled = true;
