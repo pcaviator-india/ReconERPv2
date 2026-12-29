@@ -1304,8 +1304,218 @@ async function writeReqTemplateWorkbook_(groups, fileName) {
   }), fileName);
 }
 
-/** Export a single requirement as PDF directly from List or Card view. */
-window.exportReqCardToPdf = function(orderId) {
+var cachedReqLogoDataUrl_ = null;
+
+async function loadReqLogoDataUrl_() {
+  if (cachedReqLogoDataUrl_ !== null) return cachedReqLogoDataUrl_;
+  try {
+    var resp = await fetch('/templates/req-export-logo.png');
+    if (!resp.ok) {
+      cachedReqLogoDataUrl_ = '';
+      return '';
+    }
+    var base64 = arrayBufferToBase64_(await resp.arrayBuffer());
+    cachedReqLogoDataUrl_ = 'data:image/png;base64,' + base64;
+    return cachedReqLogoDataUrl_;
+  } catch (_) {
+    cachedReqLogoDataUrl_ = '';
+    return '';
+  }
+}
+
+function renderReqTemplatePdfPage_(doc, runAutoTable, logoDataUrl, orderId, rows) {
+  var main = rows[0] || {};
+  var pageWidth = doc.internal.pageSize.getWidth();
+  var pageHeight = doc.internal.pageSize.getHeight();
+  var margin = 36;
+  var contentWidth = pageWidth - margin * 2;
+  var y = 32;
+
+  var notes = main.notes || 'N/A';
+  if (window.notesToPlainText) notes = window.notesToPlainText(notes, 10000) || 'N/A';
+
+  // Header: Logo + RECON DRILLING on left, INTERNAL MATERIAL REQUIREMENT + No. de Req. on right
+  if (logoDataUrl) {
+    try {
+      doc.addImage(logoDataUrl, 'PNG', margin, y, 95, 40);
+      y += 50;
+    } catch (_) {
+      y += 12;
+    }
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(0, 0, 0);
+  doc.text('RECON DRILLING', margin, y + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(13);
+  doc.setTextColor(0, 86, 179);
+  doc.text('INTERNAL MATERIAL REQUIREMENT', pageWidth - margin, y - 6, { align: 'right' });
+
+  doc.setFontSize(11);
+  doc.setTextColor(51, 51, 51);
+  doc.text('No. de Req. ' + orderId, pageWidth - margin, y + 10, { align: 'right' });
+
+  y += 18;
+  doc.setDrawColor(0, 86, 179);
+  doc.setLineWidth(1.5);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 14;
+
+  // Meta table matching REQ_Template.html (.meta-table)
+  runAutoTable({
+    startY: y,
+    body: [
+      [
+        { content: 'DATE / FECHA', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        reqExportDate_(main) || '-',
+        { content: 'REQUESTED BY / SOLICITADO POR', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        main.user || main.solicitante || 'System'
+      ],
+      [
+        { content: 'SITE / FAENA', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        main.faena || '-',
+        { content: 'CATEGORY / CATEGORÍA', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        main.category || 'General'
+      ],
+      [
+        { content: 'SUBAREA', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        main.subArea || '-',
+        { content: 'SUBAREA No.', styles: { fillColor: [248, 249, 250], fontStyle: 'bold' } },
+        main.subAreaNo || '-'
+      ]
+    ],
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 4.5, textColor: [51, 51, 51], lineColor: [230, 230, 230], lineWidth: 0.5 },
+    columnStyles: {
+      0: { cellWidth: contentWidth * 0.22 },
+      1: { cellWidth: contentWidth * 0.28 },
+      2: { cellWidth: contentWidth * 0.24 },
+      3: { cellWidth: contentWidth * 0.26 }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  // Shipping / Notes two-column box matching REQ_Template.html (.shipping-table)
+  var shipY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 14 : y + 70;
+  var shipText =
+    'SHIP TO / ENVIAR A:\n' +
+    'RECON DRILLING CHILE SPA\n' +
+    'ARRAYAN 2750 OFICINA 802 PISO 8\n' +
+    'PROVIDENCIA, SANTIAGO\n' +
+    'RUT 77.634.636-5';
+  var notesText = 'NOTES / NOTAS:\n' + notes;
+
+  runAutoTable({
+    startY: shipY,
+    body: [[shipText, '', notesText]],
+    theme: 'plain',
+    styles: { fontSize: 8.5, cellPadding: 7, valign: 'top', textColor: [51, 51, 51] },
+    columnStyles: {
+      0: { cellWidth: contentWidth * 0.48, lineColor: [221, 221, 221], lineWidth: 0.75 },
+      1: { cellWidth: contentWidth * 0.04, cellPadding: 0 },
+      2: { cellWidth: contentWidth * 0.48, lineColor: [221, 221, 221], lineWidth: 0.75 }
+    },
+    didParseCell: function(data) {
+      if (data.column.index === 1) {
+        data.cell.styles.lineWidth = 0;
+      }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  // Items table matching REQ_Template.html (.items-table)
+  var inventory = window.inventory || window.fullInventory || [];
+  var lineRows = rows.map(function(item, index) {
+    var product = inventory.find(function(p) {
+      return String(p.geo) === String(item.geo);
+    });
+    var descriptionEs = (product && product.es) || item.desc || '';
+    var descriptionEn = (product && product.en) || '';
+    var description = [descriptionEs, descriptionEn]
+      .filter(function(text, i, all) { return text && (i === 0 || text !== all[0]); })
+      .join('\n');
+    var itemNote = item.itemNotes || '';
+    if (window.notesToPlainText && itemNote) itemNote = window.notesToPlainText(itemNote, 10000);
+    return [
+      String(index + 1),
+      item.pn || (product && product.pn) || '',
+      item.geo || (product && product.geo) || '',
+      description,
+      String(Number(item.cant) || 0),
+      itemNote || '-'
+    ];
+  });
+
+  var itemsStartY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 16 : shipY + 80;
+  runAutoTable({
+    startY: itemsStartY,
+    head: [[
+      'LINE',
+      'PART NO.',
+      'LOCATION (GEO)',
+      'DESCRIPTION',
+      'QTY',
+      'ITEM NOTES / NOTAS'
+    ]],
+    body: lineRows,
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 5, overflow: 'linebreak', textColor: [51, 51, 51], lineColor: [238, 238, 238], lineWidth: 0.5 },
+    headStyles: { fillColor: [0, 86, 179], textColor: 255, fontStyle: 'bold' },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: contentWidth * 0.07 },
+      1: { cellWidth: contentWidth * 0.14 },
+      2: { cellWidth: contentWidth * 0.15 },
+      3: { cellWidth: contentWidth * 0.36 },
+      4: { halign: 'center', cellWidth: contentWidth * 0.08 },
+      5: { cellWidth: contentWidth * 0.20 }
+    },
+    margin: { left: margin, right: margin }
+  });
+
+  // Footer matching REQ_Template.html (.footer)
+  var footerY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 36 : itemsStartY + 80;
+  if (footerY + 60 > pageHeight - 24) {
+    doc.addPage();
+    footerY = 60;
+  }
+  doc.setDrawColor(204, 204, 204);
+  doc.setLineWidth(0.75);
+  doc.line(margin, footerY, pageWidth - margin, footerY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(119, 119, 119);
+  doc.text('AUTHORIZED SIGNATURE / FIRMA AUTORIZADA', pageWidth / 2, footerY + 16, { align: 'center' });
+  doc.text('__________________________________________', pageWidth / 2, footerY + 42, { align: 'center' });
+  doc.text('RECON DRILLING CHILE SPA - ERP SYSTEM GENERATED', pageWidth / 2, footerY + 55, { align: 'center' });
+}
+
+async function writeReqTemplatePdf_(groups, fileName) {
+  var jsPdfCtor = window.jspdf && window.jspdf.jsPDF ? window.jspdf.jsPDF : window.jsPDF;
+  if (!jsPdfCtor) throw new Error('PDF library (jsPDF) is not available.');
+
+  var doc = new jsPdfCtor({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  var runAutoTable = typeof doc.autoTable === 'function'
+    ? function(opts) { return doc.autoTable(opts); }
+    : (typeof window.autoTable === 'function' ? function(opts) { return window.autoTable(doc, opts); } : null);
+  if (!runAutoTable) throw new Error('PDF autotable plugin is not available.');
+
+  var logoDataUrl = await loadReqLogoDataUrl_();
+  var rendered = 0;
+  groups.forEach(function(group) {
+    if (!group || !group.rows || !group.rows.length) return;
+    if (rendered > 0) doc.addPage();
+    renderReqTemplatePdfPage_(doc, runAutoTable, logoDataUrl, group.orderId, group.rows);
+    rendered++;
+  });
+  if (!rendered) throw new Error('No requirement rows to export.');
+  doc.save(fileName);
+}
+
+/** Export a single requirement as PDF directly from List or Card view using the official Req template. */
+window.exportReqCardToPdf = async function(orderId) {
   orderId = String(orderId);
   var rows = (typeof fullHistory !== 'undefined' && Array.isArray(fullHistory))
     ? fullHistory.filter(function(row) { return reqExportOrderId_(row) === orderId; })
@@ -1317,10 +1527,8 @@ window.exportReqCardToPdf = function(orderId) {
 
   var safeId = orderId.replace(/[^a-z0-9]/gi, '_');
   var fileName = 'Req_' + safeId + '_' + new Date().toISOString().slice(0, 10) + '.pdf';
-  var headers = ['Order #', 'Date', 'Site', 'Geo', 'P/N', 'Description', 'Qty', 'Despatched', 'Final Received', 'Status'];
-  var keys = ['order', 'fecha', 'faena', 'geo', 'pn', 'desc', 'cant', 'despatchedQty', 'finalReceivedQty', 'estado'];
   try {
-    exportAsPdf(rows, headers, keys, 'Requirement #' + orderId, fileName);
+    await writeReqTemplatePdf_([{ orderId: orderId, rows: rows }], fileName);
   } catch (err) {
     console.error('[exportReqCardToPdf] Failed:', err);
     alert((typeof getI18nText === 'function' ? getI18nText('msg_sys_error') : 'System Error:') + ' ' + String(err));
@@ -2214,7 +2422,8 @@ window.handleExport = async function(moduleType, format, event) {
       if (!config.groups.length) throw new Error('No selected requirements were found.');
       await writeReqTemplateWorkbook_(config.groups, fileBase + '.xlsx');
     } else if (format === 'PDF') {
-      exportAsPdf(config.data, config.headers, config.keys, config.name, fileBase + '.pdf');
+      if (!config.groups.length) throw new Error('No selected requirements were found.');
+      await writeReqTemplatePdf_(config.groups, fileBase + '.pdf');
     } else {
       throw new Error('Unknown export format: ' + format);
     }
