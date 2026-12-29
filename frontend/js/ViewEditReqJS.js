@@ -2298,17 +2298,32 @@ window.handleEditSearch = function(val) {
         <small>(Catalog Size: ${window.fullInventory ? window.fullInventory.length : 0})</small>
        </li>`;
   } else {
-    resUl.innerHTML = infoLine + matches.map(i => `
-      <li class="list-group-item list-group-item-action p-2" 
-          style="cursor:pointer" 
-          onclick="window.selectItemForEdit('${i.pn}', '${(i.es || i.en || "").replace(/'/g,"")}', '${i.geo}')">
+    const escAttrFn = window.escAttr || window.reqEscAttr_ || function(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    };
+    const escHtmlFn = window.escapeHtml || window.reqEscHtml_ || escAttrFn;
+    resUl.innerHTML = infoLine + matches.map(i => {
+      const pnVal = String(i.pn || '');
+      const descVal = String(i.es || i.en || '');
+      const geoVal = String(i.geo || '');
+      return `
+      <li class="list-group-item list-group-item-action p-2"
+          style="cursor:pointer"
+          data-pn="${escAttrFn(pnVal)}"
+          data-desc="${escAttrFn(descVal)}"
+          data-geo="${escAttrFn(geoVal)}"
+          onclick="window.selectItemForEdit(this.dataset.pn, this.dataset.desc, this.dataset.geo)">
         <div class="d-flex justify-content-between">
-          <span class="fw-bold text-primary">${i.geo}</span>
-          <span class="small text-muted">${i.pn}</span>
+          <span class="fw-bold text-primary">${escHtmlFn(geoVal)}</span>
+          <span class="small text-muted">${escHtmlFn(pnVal)}</span>
         </div>
-        <div class="small text-truncate">${i.es || i.en || ""}</div>
-      </li>
-    `).join('');
+        <div class="small text-truncate">${escHtmlFn(descVal)}</div>
+      </li>`;
+    }).join('');
   }
   resUl.classList.remove('d-none');
 };

@@ -2666,7 +2666,7 @@ const IMPLEMENTED = {
     }
 
     try {
-      const req = await queryOne(db, 'SELECT id, mod_count, requisition_no, emails FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
+      const req = await queryOne(db, 'SELECT id, mod_count, requisition_no, emails, category FROM requisitions WHERE requisition_no = ? OR id = ? LIMIT 1', [orderId, orderId]);
       if (!req) {
         if (jobId) await IMPLEMENTED.bgFinishJob(db, [jobId, false, { step: 'Requirement not found', error: 'Requirement ' + orderId + ' not found' }]);
         return { success: false, message: 'Requirement not found: ' + orderId };
@@ -2703,7 +2703,10 @@ const IMPLEMENTED = {
         req.id
       ]);
 
-      // Update line items
+      // Update existing line items and insert newly added ones (same category only)
+      const reqCategoryNorm = (String(req.category || '').trim() || 'General').toLowerCase();
+      let insertedCount = 0;
+      const skippedNewItems = [];
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
         if (!it) continue;
@@ -2740,7 +2743,50 @@ const IMPLEMENTED = {
             it.es || it.desc || null,
             existingItem.id
           ]);
+        } else if (it.geo) {
+          const geoTrim = String(it.geo).trim();
+          const product = await queryOne(db, `
+            SELECT p.id, p.geo, p.pn, p.description, p.description_es, c.name AS category_name
+            FROM products p
+            LEFT JOIN categories c ON c.id = p.category_id
+            WHERE p.geo = ?
+            LIMIT 1
+          `, [geoTrim]);
+          if (!product) {
+            skippedNewItems.push(`${geoTrim} (not found in catalog)`);
+            continue;
+          }
+          const prodCategoryNorm = (String(product.category_name || '').trim() || 'General').toLowerCase();
+          if (prodCategoryNorm !== reqCategoryNorm) {
+            skippedNewItems.push(`${geoTrim} (category mismatch: ${product.category_name || 'General'} != ${req.category || 'General'})`);
+            continue;
+          }
+          const newQty = it.cant !== undefined && it.cant !== null ? Number(it.cant) : 0;
+          await exec(db, `
+            INSERT INTO requisition_items (
+              requisition_id, product_id, quantity_requested, original_quantity,
+              notes, geo, pn, description_es, item_notes, supplier_notes, images, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+          `, [
+            req.id,
+            product.id,
+            newQty,
+            newQty,
+            it.itemNotes || '',
+            product.geo,
+            it.pn || product.pn || '',
+            it.es || product.description_es || it.desc || '',
+            it.itemNotes || '',
+            it.supplierNotes || '',
+            it.estado || it.status || 'Pending'
+          ]);
+          insertedCount++;
         }
+      }
+
+      if (skippedNewItems.length) {
+        console.warn('[updateRequirementOnSheetWithItemStatuses] Skipped new items:', { orderId, skippedNewItems });
       }
 
       const updatedReq = await queryOne(db, 'SELECT id, requisition_no, emails FROM requisitions WHERE id = ?', [req.id]);
@@ -2754,11 +2800,14 @@ const IMPLEMENTED = {
       }
 
       // Finish background job so UI bubble shows 100% DONE
+      const doneStep = skippedNewItems.length
+        ? `Done (${insertedCount} added, ${skippedNewItems.length} skipped)`
+        : (insertedCount ? `Done (${insertedCount} added)` : 'Done');
       if (jobId) {
-        await IMPLEMENTED.bgFinishJob(db, [jobId, true, { step: 'Done', progress: 100 }]);
+        await IMPLEMENTED.bgFinishJob(db, [jobId, true, { step: doneStep, progress: 100 }]);
       }
 
-      return { success: true, orderId: orderId, modCount: newModCount };
+      return { success: true, orderId: orderId, modCount: newModCount, insertedCount, skippedNewItems };
     } catch (err) {
       console.error('updateRequirementOnSheetWithItemStatuses error:', err);
       if (jobId) {
