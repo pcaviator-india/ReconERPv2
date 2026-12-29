@@ -16,6 +16,7 @@
     'Catalog': 'bi-box-seam',
     'Inventory': 'bi-boxes',
     'Operations': 'bi-gear',
+    'Administration': 'bi-sliders',
     'System': 'bi-shield-lock'
   };
 
@@ -116,7 +117,7 @@
       mods.forEach(m => {
         const p = perms[m.key] || { can_view: 0, can_edit: 0, can_approve: 0, site_scope: 'all' };
         const hasApprove = ['req_approve', 'quote_approve'].includes(m.key);
-        const hasSiteScope = !['system_integrations', 'admin_val', 'products'].includes(m.key);
+        const hasSiteScope = !['system_integrations', 'admin_val', 'products'].includes(m.key) && !String(m.key).startsWith('admin_');
 
         html += `
           <tr>

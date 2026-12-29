@@ -4417,8 +4417,41 @@ const IMPLEMENTED = {
   },
 
   // Update validation items and system feature flags.
-  updateValidationItem: async (db, args) => {
+  updateValidationItem: async (db, args, authenticatedUser) => {
     const [type, oldIdentifier, newData] = args;
+
+    const ADMIN_PERM_MAP = {
+      Sites: 'admin_sites',
+      Categories: 'admin_categories',
+      SubCats: 'admin_subcats',
+      Brands: 'admin_brands',
+      Suppliers: 'admin_suppliers',
+      SubAreas: 'admin_subareas',
+      Currencies: 'admin_currencies',
+      Users: 'admin_users',
+      SystemConfig: 'admin_system_flags'
+    };
+
+    const reqPermKey = ADMIN_PERM_MAP[type];
+    if (!reqPermKey) {
+      return { success: false, message: `Unknown validation type: ${String(type || '')}` };
+    }
+
+    // Enforce per-module edit permission for non-admin roles
+    if (authenticatedUser && authenticatedUser.role) {
+      const userRole = String(authenticatedUser.role).trim().toLowerCase();
+      if (userRole !== 'admin' && userRole !== 'administrator' && !userRole.includes('admin')) {
+        const perm = await queryOne(
+          db,
+          'SELECT can_edit FROM role_permissions WHERE role_id = ? AND module_key = ? LIMIT 1',
+          [userRole, reqPermKey]
+        );
+        if (!perm || !Number(perm.can_edit)) {
+          return { success: false, message: `Edit access denied for ${type}` };
+        }
+      }
+    }
+
     if (type === 'SystemConfig') {
       const aliases = {
         reqEmailEnabled: 'reqEmailEnabled',
@@ -4549,9 +4582,149 @@ const IMPLEMENTED = {
       return { success: true, name };
     }
 
-    const u = args[0] || {};
-    await exec(db, `INSERT INTO item_status (geo, status, person, sector, condition) VALUES (?, ?, ?, ?, ?)`, [u.geo || '', u.status || 'pending', u.person || '', u.sector || '', u.condition || '']);
-    return { success: true };
+    if (type === 'Suppliers') {
+      const s = newData || {};
+      const name = String(s.name || '').trim();
+      const email = String(s.email || '').trim() || null;
+      const contactPerson = s.contact_person != null ? String(s.contact_person).trim() || null : null;
+      const phone = s.phone != null ? String(s.phone).trim() || null : null;
+      if (!name) return { success: false, message: 'Supplier name is required.' };
+
+      const origName = oldIdentifier != null ? String(oldIdentifier).trim() : '';
+      const original = origName
+        ? await queryOne(db, 'SELECT id FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [origName])
+        : null;
+      const duplicate = await queryOne(db, 'SELECT id FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [name]);
+
+      if (duplicate && (!original || duplicate.id !== original.id)) {
+        return { success: false, message: 'Supplier name already exists.' };
+      }
+      if (original) {
+        await exec(
+          db,
+          `UPDATE suppliers
+           SET name = ?, email = ?, contact_person = COALESCE(?, contact_person),
+               phone = COALESCE(?, phone), active = 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [name, email, contactPerson, phone, original.id]
+        );
+        return { success: true, name, id: original.id };
+      }
+      const ins = await exec(
+        db,
+        `INSERT INTO suppliers (name, email, contact_person, phone, active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        [name, email, contactPerson, phone]
+      );
+      return { success: true, name, id: (ins && ins.meta && ins.meta.last_row_id) || null };
+    }
+
+    if (type === 'Categories') {
+      const c = newData || {};
+      const name = String(c.name || '').trim();
+      if (!name) return { success: false, message: 'Category name is required.' };
+
+      const origName = oldIdentifier != null ? String(oldIdentifier).trim() : '';
+      const original = origName
+        ? await queryOne(db, 'SELECT id FROM categories WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [origName])
+        : null;
+      const duplicate = await queryOne(db, 'SELECT id FROM categories WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [name]);
+
+      if (duplicate && (!original || duplicate.id !== original.id)) {
+        return { success: false, message: 'Category name already exists.' };
+      }
+      if (original) {
+        await exec(
+          db,
+          'UPDATE categories SET name = ?, active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [name, original.id]
+        );
+        return { success: true, name, id: original.id };
+      }
+      const ins = await exec(
+        db,
+        'INSERT INTO categories (name, active, created_at, updated_at) VALUES (?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [name]
+      );
+      return { success: true, name, id: (ins && ins.meta && ins.meta.last_row_id) || null };
+    }
+
+    if (type === 'SubCats') {
+      const sc = newData || {};
+      const name = String(sc.name || '').trim();
+      const parentName = String(sc.parent || '').trim();
+      if (!name) return { success: false, message: 'Sub Category name is required.' };
+      if (!parentName) return { success: false, message: 'Parent Category is required.' };
+
+      const parentCat = await queryOne(
+        db,
+        'SELECT id FROM categories WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1',
+        [parentName]
+      );
+      if (!parentCat) {
+        return { success: false, message: `Parent category "${parentName}" not found.` };
+      }
+
+      const origName = oldIdentifier != null ? String(oldIdentifier).trim() : '';
+      const original = origName
+        ? await queryOne(db, 'SELECT id FROM sub_categories WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [origName])
+        : null;
+      const duplicate = await queryOne(
+        db,
+        'SELECT id FROM sub_categories WHERE category_id = ? AND lower(trim(name)) = lower(trim(?)) LIMIT 1',
+        [parentCat.id, name]
+      );
+
+      if (duplicate && (!original || duplicate.id !== original.id)) {
+        return { success: false, message: 'Sub Category already exists under this category.' };
+      }
+      if (original) {
+        await exec(
+          db,
+          'UPDATE sub_categories SET category_id = ?, name = ?, active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [parentCat.id, name, original.id]
+        );
+        return { success: true, name, id: original.id };
+      }
+      const ins = await exec(
+        db,
+        'INSERT INTO sub_categories (category_id, name, active, created_at, updated_at) VALUES (?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [parentCat.id, name]
+      );
+      return { success: true, name, id: (ins && ins.meta && ins.meta.last_row_id) || null };
+    }
+
+    if (type === 'Brands') {
+      const b = newData || {};
+      const name = String(b.name || '').trim();
+      if (!name) return { success: false, message: 'Brand name is required.' };
+
+      const origName = oldIdentifier != null ? String(oldIdentifier).trim() : '';
+      const original = origName
+        ? await queryOne(db, 'SELECT id FROM brands WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [origName])
+        : null;
+      const duplicate = await queryOne(db, 'SELECT id FROM brands WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1', [name]);
+
+      if (duplicate && (!original || duplicate.id !== original.id)) {
+        return { success: false, message: 'Brand name already exists.' };
+      }
+      if (original) {
+        await exec(
+          db,
+          'UPDATE brands SET name = ?, active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [name, original.id]
+        );
+        return { success: true, name, id: original.id };
+      }
+      const ins = await exec(
+        db,
+        'INSERT INTO brands (name, active, created_at, updated_at) VALUES (?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [name]
+      );
+      return { success: true, name, id: (ins && ins.meta && ins.meta.last_row_id) || null };
+    }
+
+    return { success: false, message: `Unsupported validation type: ${String(type || '')}` };
   },
 
   // Inventory movement history.

@@ -146,7 +146,7 @@ router.get('/suppliers', async (req, res) => {
 const authIfIncludeInactive = (req, res, next) => {
   const inc = String(req.query.includeInactive || '').trim().toLowerCase();
   if (inc === '1' || inc === 'true') {
-    return authenticateToken(req, res, () => requirePermission('admin_val', 'view')(req, res, next));
+    return authenticateToken(req, res, () => requirePermission('admin_currencies', 'view')(req, res, next));
   }
   return next();
 };
@@ -175,7 +175,7 @@ router.get('/currencies', authIfIncludeInactive, async (req, res) => {
 /**
  * POST /api/v1/reference/currencies
  */
-router.post('/currencies', authenticateToken, requirePermission('admin_val', 'edit'), async (req, res) => {
+router.post('/currencies', authenticateToken, requirePermission('admin_currencies', 'edit'), async (req, res) => {
   try {
     const db = req.app.locals.db;
     const { name, code, symbol, active } = normalizeCurrencyPayload(req.body);
@@ -204,7 +204,7 @@ router.post('/currencies', authenticateToken, requirePermission('admin_val', 'ed
 /**
  * PUT /api/v1/reference/currencies/:id
  */
-router.put('/currencies/:id', authenticateToken, requirePermission('admin_val', 'edit'), async (req, res) => {
+router.put('/currencies/:id', authenticateToken, requirePermission('admin_currencies', 'edit'), async (req, res) => {
   try {
     const db = req.app.locals.db;
     const id = parseInt(req.params.id, 10);
@@ -238,7 +238,7 @@ router.put('/currencies/:id', authenticateToken, requirePermission('admin_val', 
  * DELETE /api/v1/reference/currencies/:id
  * Marks currency inactive (active = 0) if referenced in existing records; otherwise deletes it.
  */
-router.delete('/currencies/:id', authenticateToken, requirePermission('admin_val', 'edit'), async (req, res) => {
+router.delete('/currencies/:id', authenticateToken, requirePermission('admin_currencies', 'edit'), async (req, res) => {
   try {
     const db = req.app.locals.db;
     const id = parseInt(req.params.id, 10);

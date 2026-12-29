@@ -2,7 +2,7 @@
  * RECON ERP — Progressive Web App Service Worker
  */
 
-const CACHE_NAME = 'recon-erp-v35';
+const CACHE_NAME = 'recon-erp-v36';
 
 const STATIC_ASSETS = [
   '/',

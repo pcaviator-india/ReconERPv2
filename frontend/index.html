@@ -1761,6 +1761,39 @@
       window.userRole = role;
       window.userSite = user.site || null;
 
+      // Helper: show/hide each Administration sub-module individually from role permissions
+      function applyAdminSubmenuPermissions() {
+        const adminMap = [
+          ['nav-ValSites', 'admin_sites'],
+          ['nav-ValCategories', 'admin_categories'],
+          ['nav-ValSubCats', 'admin_subcats'],
+          ['nav-ValBrands', 'admin_brands'],
+          ['nav-ValSuppliers', 'admin_suppliers'],
+          ['nav-ValSubAreas', 'admin_subareas'],
+          ['nav-ValCurrencies', 'admin_currencies'],
+          ['nav-ValUsers', 'admin_users'],
+          ['nav-ValSystemConfig', 'admin_system_flags'],
+          ['nav-Permissions', 'admin_permissions']
+        ];
+        let anyVisible = false;
+        adminMap.forEach(([elId, key]) => {
+          const el = document.getElementById(elId) || (elId === 'nav-ValUsers' ? document.getElementById('menuItemUsers') : null);
+          const allowed = Boolean(perms && perms[key] && perms[key].can_view);
+          if (el) setVisible(el, allowed, 'flex');
+          if (allowed) anyVisible = true;
+        });
+        const sheetsEl = document.querySelector('#adminSubmenu [onclick*="SheetsSync"]');
+        const sheetsAllowed = Boolean(perms && perms.system_integrations && perms.system_integrations.can_view);
+        if (sheetsEl) setVisible(sheetsEl, sheetsAllowed, 'flex');
+        if (sheetsAllowed) anyVisible = true;
+
+        const adminSub = document.getElementById('adminSubmenu');
+        const adminNavItem = adminSub ? adminSub.closest('.nav-item') : null;
+        if (adminNavItem) {
+          setVisible(adminNavItem, anyVisible, 'block');
+        }
+      }
+
       // ============================================================
       // 1. ADMIN ROLE: COMPLETE UNRESTRICTED ACCESS
       // ============================================================
@@ -1789,8 +1822,8 @@
         });
 
         // Explicitly reveal admin tools
-        const usersMenu = document.getElementById("menuItemUsers");
-        if (usersMenu) setVisible(usersMenu, true, "block");
+        const usersMenu = document.getElementById("nav-ValUsers") || document.getElementById("menuItemUsers");
+        if (usersMenu) setVisible(usersMenu, true, "flex");
 
         const navPerms = document.getElementById("nav-Permissions");
         if (navPerms) setVisible(navPerms, true, "flex");
@@ -1833,6 +1866,9 @@
         const navFuel = document.getElementById("nav-ControlCombustible");
         if (navFuel) setVisible(navFuel.closest(".nav-item") || navFuel, true, "block");
 
+        // Apply individual Administration / Role Permissions visibility
+        applyAdminSubmenuPermissions();
+
         // Unlock site selector for cross-site operations
         const siteSelect = document.getElementById("filterFaena");
         if (siteSelect) {
@@ -1868,6 +1904,9 @@
         if (navMinMax) setVisible(navMinMax, true, "flex");
         const navFuel = document.getElementById("nav-ControlCombustible");
         if (navFuel) setVisible(navFuel.closest(".nav-item") || navFuel, true, "block");
+
+        // Apply individual Administration / Role Permissions visibility
+        applyAdminSubmenuPermissions();
 
         // Free site selector for store logistics
         const siteSelect = document.getElementById("filterFaena");
@@ -1937,6 +1976,9 @@
       if (navFuel) setVisible(navFuel.closest(".nav-item") || navFuel, true, "block");
       const navAssets = document.getElementById("nav-GestionActivos");
       if (navAssets) setVisible(navAssets.closest(".nav-item") || navAssets, true, "block");
+
+      // Apply individual Administration / Role Permissions visibility (if granted to this role)
+      applyAdminSubmenuPermissions();
 
       window.appInitialized = true;
       enableSidebarNavigation();
@@ -2961,32 +3003,32 @@
                 <i class="bi bi-chevron-down float-end small mt-1 sidebar-chevron"></i>
               </div>
               <div class="collapse ps-3" id="adminSubmenu">
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSites', this)" title="Sites"><i
+                <a id="nav-ValSites" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSites', this)" title="Sites"><i
                     class="bi bi-diagram-3"></i><span class="sidebar-label" data-i18n="m_sites">Sites</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValCategories', this)"
+                <a id="nav-ValCategories" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValCategories', this)"
                   title="Categories"><i class="bi bi-tags"></i><span class="sidebar-label"
                     data-i18n="m_cat">Categories</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSubCats', this)"
+                <a id="nav-ValSubCats" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSubCats', this)"
                   title="Sub Cats"><i class="bi bi-tag"></i><span class="sidebar-label" data-i18n="m_subcat">Sub
                     Cats</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValBrands', this)" title="Brands"><i
+                <a id="nav-ValBrands" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValBrands', this)" title="Brands"><i
                     class="bi bi-badge-ad"></i><span class="sidebar-label" data-i18n="m_brand">Brands</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSuppliers', this)"
+                <a id="nav-ValSuppliers" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSuppliers', this)"
                   title="Suppliers"><i class="bi bi-truck"></i><span class="sidebar-label"
                     data-i18n="m_supplier">Suppliers</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSubAreas', this)"
+                <a id="nav-ValSubAreas" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSubAreas', this)"
                   title="Sub Areas"><i class="bi bi-building"></i><span class="sidebar-label"
                     data-i18n="m_subareas">Sub Areas</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValCurrencies', this)"
+                <a id="nav-ValCurrencies" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValCurrencies', this)"
                   title="Currencies"><i class="bi bi-currency-exchange"></i><span class="sidebar-label"
                     data-i18n="m_currencies">Currencies</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValUsers', this)" id="menuItemUsers"
+                <a id="nav-ValUsers" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValUsers', this)"
                   title="Users"><i class="bi bi-people"></i><span class="sidebar-label"
                     data-i18n="lbl_users">Users</span></a>
-                <a class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSystemConfig', this)"
+                <a id="nav-ValSystemConfig" class="nav-link py-1 text-white-50 small" onclick="loadModule('ValSystemConfig', this)"
                   title="System Flags"><i class="bi bi-gear-fill"></i><span class="sidebar-label"
                     data-i18n="m_system_flags">System Flags</span></a>
-                <a class="nav-link py-1 text-white-50 small admin-only" onclick="loadModule('SheetsSync', this)"
+                <a id="nav-SheetsSync" class="nav-link py-1 text-white-50 small admin-only" onclick="loadModule('SheetsSync', this)"
                   title="Google Sheets Sync"><i class="bi bi-cloud-download"></i><span class="sidebar-label">Sheets
                     Sync</span></a>
                 <a id="nav-Permissions" class="nav-link py-1 text-white-50 small"
