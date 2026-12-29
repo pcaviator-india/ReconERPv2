@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const router = express.Router();
 const { authenticateToken, requireRole } = require('../middleware/auth');
+const { adjustStock } = require('../utils/stock-helper');
 
 /**
  * GET /api/v1/movements
@@ -362,11 +363,18 @@ router.post('/bulk-issue', authenticateToken, async (req, res) => {
         notes || ''
       ).run();
 
-      // Update stock quantity
-      const updateStock = await db.prepare(`
-        UPDATE stock SET quantity = quantity - ? WHERE id = ?
-      `);
-      await updateStock.bind(item.quantity, item.stock_id).run();
+      // Update stock quantity + available_qty and append stock_ledger entry
+      await adjustStock(db, {
+        itemId: item.item_id,
+        siteId: item.site_id,
+        locationType: 'Site',
+        delta: -Number(item.quantity || 0),
+        userName: userId,
+        txType: 'issue',
+        referenceId: movementId,
+        referenceType: 'inventory_movement',
+        comments: notes || ''
+      });
 
       results.push({ movement_id: movementId, item_id: item.item_id, quantity: item.quantity });
     }

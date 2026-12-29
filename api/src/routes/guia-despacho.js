@@ -1,6 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { authenticateToken, requirePermission } = require('../middleware/auth');
+const { adjustStock, resolveProduct } = require('../utils/stock-helper');
 
 const router = express.Router();
 const MAX_LINES_PER_GUIA = 60;
@@ -177,27 +178,20 @@ async function createSiteTransferForCatalogItems(db, log, folio, emittedAt, user
       item.observacion || `Guía #${folio}`
     ).run();
 
-    // Deduct stock at source site when stock record exists
-    if (srcStock) {
-      await (await db.prepare(
-        'UPDATE stock SET quantity = MAX(0, quantity - ?), available_qty = MAX(0, available_qty - ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-      )).bind(qtySent, qtySent, srcStock.id).run();
-    }
-
-    await (await db.prepare(`
-      INSERT INTO stock_ledger (
-        item_id, location_type, location_id, qty_change, transaction_type,
-        reference_id, reference_type, comments, user_name, created_at
-      ) VALUES (?, 'site', ?, ?, 'transfer_out', ?, 'site_transfer', ?, ?, ?)
-    `)).bind(
-      item.product_id,
-      fromSite.id,
-      -qtySent,
-      transferId,
-      `Guía Despacho #${folio} transfer out to ${toSite.name}`,
-      userId,
-      despatchDate
-    ).run();
+    // Deduct stock at source site (upserts with site_id + location_id so nothing is skipped)
+    const srcAdj = await adjustStock(db, {
+      itemId: item.product_id,
+      siteId: fromSite.id,
+      locationId: fromSite.name,
+      locationType: 'Site',
+      delta: -qtySent,
+      userName: userId,
+      txType: 'transfer_out',
+      referenceId: transferId,
+      referenceType: 'site_transfer',
+      comments: `Guía Despacho #${folio} transfer out to ${toSite.name}`,
+      createdAt: despatchDate
+    });
 
     await (await db.prepare(`
       INSERT INTO inventory_movements (
@@ -206,7 +200,7 @@ async function createSiteTransferForCatalogItems(db, log, folio, emittedAt, user
     `)).bind(
       uuidv4(),
       item.product_id,
-      srcStock ? srcStock.id : null,
+      srcAdj ? srcAdj.stockId : (srcStock ? srcStock.id : null),
       qtySent,
       fromSite.id,
       userId,
@@ -1061,40 +1055,26 @@ router.post('/receive', authenticateToken, requirePermission('guia_receive', 'ed
       if (gi.source_type === 'requisition' && gi.source_ref) {
         touchedReqNos.add(gi.source_ref);
         touchedReqGeos.push({ reqNo: gi.source_ref, geo: gi.geo || '' });
-      } else if (gi.product_id) {
-        // Manual / catalog item -> update site_transfer_items + add destination stock
+      }
+
+      // Add destination stock for every item that resolves to a product
+      const destProductId = gi.product_id || (gi.geo ? ((await resolveProduct(db, gi.geo)) || {}).id : null);
+      if (destProductId && qtyNow > 0) {
         const toSite = await findSite(db, gi.target_site_id, gi.target_site);
         if (toSite) {
-          const destStock = await (await db.prepare(
-            'SELECT id, quantity FROM stock WHERE item_id = ? AND site_id = ? AND is_active = 1 LIMIT 1'
-          )).bind(gi.product_id, toSite.id).first();
-
-          if (destStock) {
-            await (await db.prepare(
-              'UPDATE stock SET quantity = quantity + ?, available_qty = available_qty + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-            )).bind(qtyNow, qtyNow, destStock.id).run();
-          } else {
-            const product = await (await db.prepare('SELECT name FROM products WHERE id = ?')).bind(gi.product_id).first();
-            await (await db.prepare(`
-              INSERT INTO stock (item_id, site_id, product_name, quantity, available_qty, is_active, last_updated, updated_by, created_at)
-              VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)
-            `)).bind(gi.product_id, toSite.id, product ? product.name : gi.descripcion, qtyNow, qtyNow, userId).run();
-          }
-
-          await (await db.prepare(`
-            INSERT INTO stock_ledger (
-              item_id, location_type, location_id, qty_change, transaction_type,
-              reference_id, reference_type, comments, user_name, created_at
-            ) VALUES (?, 'site', ?, ?, 'transfer_in', ?, 'site_transfer', ?, ?, ?)
-          `)).bind(
-            gi.product_id,
-            toSite.id,
-            qtyNow,
-            gi.site_transfer_id || gi.guia_log_id,
-            `Guía Despacho #${gi.guia_folio} received at ${toSite.name}`,
-            userId,
-            receiveDate
-          ).run();
+          const destAdj = await adjustStock(db, {
+            itemId: destProductId,
+            siteId: toSite.id,
+            locationId: toSite.name,
+            locationType: 'Site',
+            delta: qtyNow,
+            userName: userId,
+            txType: 'transfer_in',
+            referenceId: gi.site_transfer_id || gi.guia_log_id,
+            referenceType: 'site_transfer',
+            comments: `Guía Despacho #${gi.guia_folio} received at ${toSite.name}`,
+            createdAt: receiveDate
+          });
 
           await (await db.prepare(`
             INSERT INTO inventory_movements (
@@ -1102,8 +1082,8 @@ router.post('/receive', authenticateToken, requirePermission('guia_receive', 'ed
             ) VALUES (?, 'transfer_in', ?, ?, ?, ?, ?, ?, ?)
           `)).bind(
             uuidv4(),
-            gi.product_id,
-            destStock ? destStock.id : null,
+            destProductId,
+            destAdj ? destAdj.stockId : null,
             qtyNow,
             toSite.id,
             userId,

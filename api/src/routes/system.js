@@ -33,7 +33,7 @@ async function updateConfig(req, res, keyFromPath) {
       'reqEmailEnabled', 'reqPdfEnabled', 'quoEmailEnabled', 'quoPdfEnabled',
       'quoteEmailPending', 'quoteEmailQuoted', 'quoteEmailApproved',
       'quoteEmailSent', 'quoteEmailReceived', 'quoteEmailDespatched',
-      'quoteEmailFinalReceived', 'req_no_counter'
+      'quoteEmailFinalReceived', 'req_no_counter', 'allowNegativeStock'
     ]);
     const key = String(keyFromPath || (req.body && req.body.key) || '').trim();
     if (!allowed.has(key)) {

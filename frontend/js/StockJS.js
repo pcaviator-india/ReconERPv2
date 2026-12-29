@@ -101,8 +101,8 @@ var StockModule = (function() {
           <td data-label="Loc Type"><span class="badge bg-secondary">${item.LocationType || ''}</span></td>
           <td data-label="Location">${item.LocationID || ''}</td>
           <td data-label="Rack/Shelf">${formatRackLocation(item.RackId, item.ShelfLevel, item.SideCode)}</td>
-          <td data-label="Qty" class="text-end fw-bold">${Number(item.Quantity || 0).toLocaleString()}</td>
-          <td data-label="Available" class="text-end fw-bold text-success">${Number(item.AvailableQty || 0).toLocaleString()}</td>
+          <td data-label="Qty" class="text-end fw-bold ${Number(item.Quantity || 0) < 0 ? 'text-danger' : ''}">${Number(item.Quantity || 0).toLocaleString()}</td>
+          <td data-label="Available" class="text-end fw-bold ${Number(item.AvailableQty || 0) < 0 ? 'text-danger' : 'text-success'}">${Number(item.AvailableQty || 0).toLocaleString()}</td>
           <td data-label="Last Updated" class="small text-muted">
             ${item.LastUpdated ? new Date(item.LastUpdated).toLocaleString() : ''}
           </td>

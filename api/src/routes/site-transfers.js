@@ -1,6 +1,7 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { authenticateToken, requirePermission } = require('../middleware/auth');
+const { adjustStock } = require('../utils/stock-helper');
 
 const router = express.Router();
 
@@ -419,29 +420,25 @@ router.post('/:id/despatch', authenticateToken, requirePermission('site_transfer
     }
 
     for (const item of itemList) {
-      // Skip decrementing stock for items that have no source stock record.
-      if (item.stock_id == null) continue;
-
-      await db.prepare(
-        'UPDATE stock SET quantity = quantity - ?, available_qty = available_qty - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-      ).bind(item.quantity_sent, item.quantity_sent, item.stock_id).run();
-
-      await db.prepare(
-        'INSERT INTO stock_ledger ' +
-        '(item_id, location_type, location_id, qty_change, transaction_type, reference_id, reference_type, comments, user_name, created_at) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).bind(
-        item.item_id, 'site', transfer.from_site_id, -item.quantity_sent,
-        'transfer_out', req.params.id, 'site_transfer',
-        'Transfer out to site ' + transfer.to_site_id, userId, despatchDate
-      ).run();
+      const stockRes = await adjustStock(db, {
+        itemId: item.item_id,
+        siteId: transfer.from_site_id,
+        locationType: 'Site',
+        delta: -Number(item.quantity_sent || 0),
+        userName: userId,
+        txType: 'transfer_out',
+        referenceId: req.params.id,
+        referenceType: 'site_transfer',
+        comments: 'Transfer out to site ' + transfer.to_site_id,
+        createdAt: despatchDate
+      });
 
       await db.prepare(
         'INSERT INTO inventory_movements ' +
         '(movement_id, type, item_id, stock_id, quantity, site_id, performed_by, notes, created_at) ' +
         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).bind(
-        uuidv4(), 'transfer_out', item.item_id, item.stock_id, item.quantity_sent,
+        uuidv4(), 'transfer_out', item.item_id, stockRes ? stockRes.stockId : item.stock_id, item.quantity_sent,
         transfer.from_site_id, userId,
         'Transfer out - despatch ' + transfer.transfer_no, despatchDate
       ).run();
@@ -527,34 +524,18 @@ router.post('/:id/receive', authenticateToken, requirePermission('site_transfer'
       ).bind(qtyReceived, discrepancy, item.id).run();
 
       if (qtyReceived > 0) {
-        const destStock = await db.prepare(
-          'SELECT id, quantity FROM stock WHERE item_id = ? AND site_id = ? AND is_active = 1'
-        ).bind(item.item_id, transfer.to_site_id).first();
-
-        if (destStock) {
-          await db.prepare(
-            'UPDATE stock SET quantity = quantity + ?, available_qty = available_qty + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-          ).bind(qtyReceived, qtyReceived, destStock.id).run();
-        } else {
-          const product = await db.prepare('SELECT name FROM products WHERE id = ?').bind(item.item_id).first();
-          await db.prepare(
-            'INSERT INTO stock (item_id, site_id, product_name, quantity, available_qty, is_active, last_updated, updated_by, created_at) ' +
-            'VALUES (?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)'
-          ).bind(
-            item.item_id, transfer.to_site_id, product ? product.name : '',
-            qtyReceived, qtyReceived, userId
-          ).run();
-        }
-
-        await db.prepare(
-          'INSERT INTO stock_ledger ' +
-          '(item_id, location_type, location_id, qty_change, transaction_type, reference_id, reference_type, comments, user_name, created_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        ).bind(
-          item.item_id, 'site', transfer.to_site_id, qtyReceived,
-          'transfer_in', req.params.id, 'site_transfer',
-          'Transfer in from site ' + transfer.from_site_id, userId, receiveDate
-        ).run();
+        const destRes = await adjustStock(db, {
+          itemId: item.item_id,
+          siteId: transfer.to_site_id,
+          locationType: 'Site',
+          delta: qtyReceived,
+          userName: userId,
+          txType: 'transfer_in',
+          referenceId: req.params.id,
+          referenceType: 'site_transfer',
+          comments: 'Transfer in from site ' + transfer.from_site_id,
+          createdAt: receiveDate
+        });
 
         await db.prepare(
           'INSERT INTO inventory_movements ' +
@@ -562,7 +543,7 @@ router.post('/:id/receive', authenticateToken, requirePermission('site_transfer'
           'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(
           uuidv4(), 'transfer_in', item.item_id,
-          destStock ? destStock.id : null, qtyReceived, transfer.to_site_id, userId,
+          destRes ? destRes.stockId : null, qtyReceived, transfer.to_site_id, userId,
           'Transfer in - receive ' + transfer.transfer_no, receiveDate
         ).run();
       }
@@ -617,20 +598,18 @@ router.post('/:id/cancel', authenticateToken, requirePermission('site_transfer',
 
       for (const item of itemList) {
         const qtyNotReceived = item.quantity_sent - item.quantity_received;
-        if (qtyNotReceived > 0 && item.stock_id) {
-          await db.prepare(
-            'UPDATE stock SET quantity = quantity + ?, available_qty = available_qty + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-          ).bind(qtyNotReceived, qtyNotReceived, item.stock_id).run();
-
-          await db.prepare(
-            'INSERT INTO stock_ledger ' +
-            '(item_id, location_type, location_id, qty_change, transaction_type, reference_id, reference_type, comments, user_name, created_at) ' +
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
-          ).bind(
-            item.item_id, 'site', transfer.from_site_id, qtyNotReceived,
-            'transfer_cancel', req.params.id, 'site_transfer',
-            'Transfer cancelled - stock released', req.user.name || req.user.userId
-          ).run();
+        if (qtyNotReceived > 0) {
+          await adjustStock(db, {
+            itemId: item.item_id,
+            siteId: transfer.from_site_id,
+            locationType: 'Site',
+            delta: qtyNotReceived,
+            userName: req.user.name || req.user.userId,
+            txType: 'transfer_cancel',
+            referenceId: req.params.id,
+            referenceType: 'site_transfer',
+            comments: 'Transfer cancelled - stock released'
+          });
         }
       }
     }

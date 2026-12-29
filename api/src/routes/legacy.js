@@ -6,6 +6,7 @@ const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const path = require('path');
 const { nextRequisitionNumber, resolveSiteSuffix } = require('../utils/requisition-number');
+const { resolveSite, resolveProduct, adjustStock } = require('../utils/stock-helper');
 const {
   notifyQuoteEvent,
   notifyRequisitionEvent,
@@ -2322,6 +2323,7 @@ const IMPLEMENTED = {
       quoteEmailPending, quoteEmailQuoted, quoteEmailApproved,
       quoteEmailSent, quoteEmailReceived, quoteEmailDespatched,
       quoteEmailFinalReceived,
+      allowNegativeStock,
     ] = await Promise.all([
       getConfigFlag('reqEmailEnabled', true),
       getConfigFlag('reqPdfEnabled', true),
@@ -2334,6 +2336,7 @@ const IMPLEMENTED = {
       getConfigFlag('quoteEmailReceived', false),
       getConfigFlag('quoteEmailDespatched', false),
       getConfigFlag('quoteEmailFinalReceived', false),
+      getConfigFlag('allowNegativeStock', false),
     ]);
 
     return {
@@ -2356,6 +2359,7 @@ const IMPLEMENTED = {
       quoteEmailReceived,
       quoteEmailDespatched,
       quoteEmailFinalReceived,
+      allowNegativeStock,
     };
   },
 
@@ -2556,39 +2560,65 @@ const IMPLEMENTED = {
         [countId, it.barcode || '', it.geo || '', it.pn || '', it.en || it.name || '', it.es || '', Number(it.qty) || 0, countDate]);
     }
 
-    // Apply the count to the stock table.
+    // Apply the count to the stock table (upsert missing rows, fix replace math, sync site_id + location_id).
+    const siteInfo = await resolveSite(db, location);
+    const resolvedLocName = siteInfo ? siteInfo.name : location;
+    const resolvedSiteId = siteInfo ? siteInfo.id : null;
+    const userName = c.userName || 'System';
+
     let processed = 0;
+    const skipped = [];
     for (const it of items) {
-      const barcode = String(it.barcode || '').trim();
-      if (!barcode) continue;
+      const lookupCode = String(it.geo || it.barcode || it.pn || '').trim();
+      if (!lookupCode) continue;
       const counted = Number(it.qty) || 0;
 
-      const stockRow = await queryOne(db, `
-        SELECT st.id, st.quantity, st.available_qty
-        FROM stock st
-        JOIN products p ON p.id = st.item_id
-        WHERE (p.geo = ? OR p.pn = ? OR CAST(st.item_id AS TEXT) = ?)
-          AND LOWER(IFNULL(st.location_id, '')) = LOWER(?)
-        LIMIT 1
-      `, [barcode, barcode, barcode, location]);
+      const product = await resolveProduct(db, it.geo || '')
+        || await resolveProduct(db, it.barcode || '')
+        || await resolveProduct(db, it.pn || '');
 
-      if (!stockRow) continue;   // not stocked at this location â€” nothing to adjust
-      if (stockMode === 'replace') {
-        const delta = counted - (Number(stockRow.quantity) || 0);
-        if (delta === 0) { processed++; continue; }
-        await exec(db, `UPDATE stock SET quantity = ?, available_qty = ?, updated_by = ?, last_updated = CURRENT_TIMESTAMP WHERE id = ?`,
-          [counted, Math.max(0, counted - (Number(stockRow.available_qty) || 0)), c.userName || 'System', stockRow.id]);
-      } else {
-        await exec(db, `UPDATE stock SET quantity = quantity + ?, available_qty = COALESCE(available_qty, 0) + ?, updated_by = ?, last_updated = CURRENT_TIMESTAMP WHERE id = ?`,
-          [counted, counted, c.userName || 'System', stockRow.id]);
+      if (!product) {
+        skipped.push({ barcode: it.barcode || '', geo: it.geo || '', pn: it.pn || '', reason: 'Product not found' });
+        continue;
       }
 
-      await exec(db, `INSERT INTO stock_ledger (item_id, location_type, location_id, qty_change, transaction_type, reference_id, reference_type, comments, user_name) VALUES ((SELECT item_id FROM stock WHERE id = ?), 'Sector', ?, ?, 'StockCount', ?, 'StockCount', ?, ?)`,
-        [stockRow.id, location, counted, countId, `Stock Count (${stockMode}) - ${location}`, c.userName || 'System']);
+      if (stockMode === 'replace') {
+        await adjustStock(db, {
+          itemId: product.id,
+          product,
+          siteId: resolvedSiteId,
+          locationId: resolvedLocName,
+          locationType: 'Site',
+          setQuantity: counted,
+          userName,
+          txType: 'StockCount',
+          referenceId: countId,
+          referenceType: 'StockCount',
+          comments: `Stock Count (replace) - ${resolvedLocName}`,
+          createdAt: countDate,
+          ledgerSkipIfZero: false
+        });
+      } else {
+        await adjustStock(db, {
+          itemId: product.id,
+          product,
+          siteId: resolvedSiteId,
+          locationId: resolvedLocName,
+          locationType: 'Site',
+          delta: counted,
+          userName,
+          txType: 'StockCount',
+          referenceId: countId,
+          referenceType: 'StockCount',
+          comments: `Stock Count (add) - ${resolvedLocName}`,
+          createdAt: countDate,
+          ledgerSkipIfZero: false
+        });
+      }
       processed++;
     }
 
-    return { success: true, countId, stockUpdated: true, stockMode, processed };
+    return { success: true, countId, stockUpdated: true, stockMode, processed, skipped };
   },
 
   // CÃ³digo.js.updateInventoryItem â€” update a product's inventory fields.
@@ -3384,9 +3414,27 @@ const IMPLEMENTED = {
           payload.maquina || '', payload.generador || '', payload.vehiculo || '',
           condition, payload.comments || '', site, payload.person || 'System']);
 
-        // Item status â†’ IN_USE
+        // Item status -> IN_USE
         await exec(db, `UPDATE item_status SET status = 'IN_USE', person = ?, sector = ?, condition = ? WHERE geo = ?`,
           [payload.person || '', payload.sector || '', condition, it.geo]);
+
+        // Decrement stock & record stock_ledger entry
+        const issueProd = await resolveProduct(db, it.geo);
+        if (issueProd) {
+          await adjustStock(db, {
+            itemId: issueProd.id,
+            product: issueProd,
+            locationId: site,
+            locationType: 'Site',
+            delta: -qty,
+            userName: payload.person || 'System',
+            txType: 'ISSUE',
+            referenceId: rowMovementId,
+            referenceType: 'inventory_movement',
+            comments: payload.comments || `Issue to ${payload.person || ''}`,
+            createdAt: ts
+          });
+        }
       } else {
         // Negative qty = return: credit the item back to stock.
         const returnQty = Math.abs(qty);
@@ -3402,6 +3450,23 @@ const IMPLEMENTED = {
           site, payload.person || 'System']);
 
         await exec(db, `UPDATE item_status SET status = 'IN_STORE', person = '', sector = 'STORE', condition = 'Good' WHERE geo = ?`, [it.geo]);
+
+        const retProd = await resolveProduct(db, it.geo);
+        if (retProd) {
+          await adjustStock(db, {
+            itemId: retProd.id,
+            product: retProd,
+            locationId: site,
+            locationType: 'Site',
+            delta: returnQty,
+            userName: payload.person || 'System',
+            txType: 'RETURN',
+            referenceId: rowMovementId,
+            referenceType: 'inventory_movement',
+            comments: '[Exchange/Return via Issue] ' + (payload.comments || ''),
+            createdAt: ts
+          });
+        }
       }
     }
 
@@ -3457,6 +3522,24 @@ const IMPLEMENTED = {
         payload.comments || '', site, payload.person || 'System']);
 
       await exec(db, `UPDATE item_status SET status = 'IN_STORE', person = '', sector = 'STORE', condition = 'Good' WHERE geo = ?`, [it.geo]);
+
+      // Increment stock & record stock_ledger entry
+      const retProd = await resolveProduct(db, it.geo);
+      if (retProd) {
+        await adjustStock(db, {
+          itemId: retProd.id,
+          product: retProd,
+          locationId: site,
+          locationType: 'Site',
+          delta: qty,
+          userName: payload.person || 'System',
+          txType: 'RETURN',
+          referenceId: rowMovementId,
+          referenceType: 'inventory_movement',
+          comments: payload.comments || `Return from ${payload.person || ''}`,
+          createdAt: ts
+        });
+      }
     }
 
     return { success: true, message: 'Bulk return completed', movementId };
@@ -4348,7 +4431,8 @@ const IMPLEMENTED = {
         quoteEmailSent: 'quoteEmailSent',
         quoteEmailReceived: 'quoteEmailReceived',
         quoteEmailDespatched: 'quoteEmailDespatched',
-        quoteEmailFinalReceived: 'quoteEmailFinalReceived'
+        quoteEmailFinalReceived: 'quoteEmailFinalReceived',
+        allowNegativeStock: 'allowNegativeStock'
       };
       const key = aliases[String(oldIdentifier || '').trim()];
       if (!key) return { success: false, message: 'Unknown system configuration flag.' };
@@ -4539,14 +4623,18 @@ const IMPLEMENTED = {
   // enriched from item_location_map.
   getFullStockData: async (db) => {
     const rows = await queryAll(db, `
-      SELECT st.item_id, p.geo, p.name AS product_name,
-             st.location_type, st.location_id, st.quantity,
+      SELECT st.item_id, COALESCE(NULLIF(st.geo, ''), p.geo) AS geo,
+             COALESCE(NULLIF(p.name, ''), st.product_name) AS product_name,
+             st.location_type,
+             COALESCE(NULLIF(st.location_id, ''), s.name, '') AS location_id,
+             st.quantity,
              st.reserved_qty, st.available_qty, st.last_updated,
              st.updated_by
       FROM stock st
       LEFT JOIN products p ON p.id = st.item_id
+      LEFT JOIN sites s ON s.id = st.site_id
       WHERE st.is_active = 1
-      ORDER BY p.geo
+      ORDER BY COALESCE(NULLIF(st.geo, ''), p.geo)
     `);
 
     const locRows = await queryAll(db, `

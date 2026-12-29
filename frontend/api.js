@@ -8,11 +8,62 @@
 // (e.g. for a separate static host pointing at a remote API).
 const IS_LOCAL_HOST = typeof window !== 'undefined' &&
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+const IS_TEST_HOST = typeof window !== 'undefined' &&
+  /^recon-erp-ui-test(\.|$)/i.test(window.location.hostname);
+const RECON_ENV = IS_TEST_HOST ? 'test' : (IS_LOCAL_HOST ? 'local' : 'production');
+if (typeof window !== 'undefined') {
+  window.RECON_ENV = RECON_ENV;
+}
 const API_BASE_URL = window.RECON_API_BASE_URL ||
-  (IS_LOCAL_HOST ? 'http://localhost:3000/api/v1' : 'https://recon-erp-api.reconerp.workers.dev/api/v1');
-const AUTH_TOKEN_KEY = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
+  (IS_LOCAL_HOST
+    ? 'http://localhost:3000/api/v1'
+    : IS_TEST_HOST
+      ? 'https://recon-erp-api-test.reconerp.workers.dev/api/v1'
+      : 'https://recon-erp-api.reconerp.workers.dev/api/v1');
+const AUTH_TOKEN_KEY = IS_LOCAL_HOST
   ? 'recon_auth_token_local'
-  : 'recon_auth_token';
+  : IS_TEST_HOST
+    ? 'recon_auth_token_test'
+    : 'recon_auth_token';
+
+// High-visibility banner so users always know when they are in the Test DB
+if (IS_TEST_HOST && typeof document !== 'undefined') {
+  const showTestBanner = () => {
+    if (document.getElementById('recon-test-env-banner')) return;
+    if (document.title && !document.title.startsWith('[TEST] ')) {
+      document.title = '[TEST] ' + document.title;
+    }
+    const banner = document.createElement('div');
+    banner.id = 'recon-test-env-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = [
+      'position:fixed',
+      'top:0',
+      'left:0',
+      'right:0',
+      'z-index:2147483000',
+      'background:#d97706',
+      'color:#fff',
+      'font-family:system-ui,-apple-system,Segoe UI,sans-serif',
+      'font-size:12px',
+      'font-weight:700',
+      'letter-spacing:0.03em',
+      'text-align:center',
+      'padding:4px 10px',
+      'line-height:1.3',
+      'box-shadow:0 2px 6px rgba(0,0,0,0.2)',
+      'pointer-events:none'
+    ].join(';');
+    banner.textContent = 'TEST DATABASE — Sandbox only. Changes here do NOT affect live data.';
+    document.body.prepend(banner);
+    document.body.style.paddingTop = (parseFloat(getComputedStyle(document.body).paddingTop) || 0) + 24 + 'px';
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', showTestBanner);
+  } else {
+    showTestBanner();
+  }
+}
 
 const RECON_API = {
   _token: null,

@@ -22,3 +22,27 @@ bucket_name = "reconstorage"
 
 [observability]
 enabled = true
+
+# ============================================
+# Isolated Test / Sandbox Environment
+# Deploy with: wrangler deploy --env test
+# ============================================
+[env.test]
+name = "recon-erp-api-test"
+
+[[env.test.d1_databases]]
+binding = "DB"
+database_name = "recon-erp-test"
+database_id = "8e2425d1-02f4-4f16-8c17-fdf8f69c473d"
+
+[env.test.vars]
+# Set with `wrangler secret put JWT_SIGNING_SECRET --env test`.
+API_BASE_URL = "https://recon-erp-api-test.reconerp.workers.dev"
+JWT_EXPIRES_IN = "7d"
+
+[[env.test.r2_buckets]]
+binding = "RECON_STORAGE"
+bucket_name = "reconstorage-test"
+
+[env.test.observability]
+enabled = true

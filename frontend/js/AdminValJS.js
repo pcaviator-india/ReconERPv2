@@ -115,7 +115,8 @@ function refreshValTable() {
         { feature: 'quoteEmailSent', status: allData.quoteEmailSent ? "TRUE" : "FALSE" },
         { feature: 'quoteEmailReceived', status: allData.quoteEmailReceived ? "TRUE" : "FALSE" },
         { feature: 'quoteEmailDespatched', status: allData.quoteEmailDespatched ? "TRUE" : "FALSE" },
-        { feature: 'quoteEmailFinalReceived', status: allData.quoteEmailFinalReceived ? "TRUE" : "FALSE" }
+        { feature: 'quoteEmailFinalReceived', status: allData.quoteEmailFinalReceived ? "TRUE" : "FALSE" },
+        { feature: 'allowNegativeStock', status: allData.allowNegativeStock ? "TRUE" : "FALSE" }
       ];
 
       window.globalConfig = configArray;
@@ -150,7 +151,8 @@ function refreshValTable() {
               { feature: 'quoteEmailSent', status: allData.quoteEmailSent ? "TRUE" : "FALSE" },
               { feature: 'quoteEmailReceived', status: allData.quoteEmailReceived ? "TRUE" : "FALSE" },
               { feature: 'quoteEmailDespatched', status: allData.quoteEmailDespatched ? "TRUE" : "FALSE" },
-              { feature: 'quoteEmailFinalReceived', status: allData.quoteEmailFinalReceived ? "TRUE" : "FALSE" }
+              { feature: 'quoteEmailFinalReceived', status: allData.quoteEmailFinalReceived ? "TRUE" : "FALSE" },
+              { feature: 'allowNegativeStock', status: allData.allowNegativeStock ? "TRUE" : "FALSE" }
             ];
 
             window.globalConfig = configArray;

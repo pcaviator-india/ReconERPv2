@@ -11,8 +11,14 @@
   function apiBase() {
     var localHost = typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    var testHost = typeof window !== 'undefined' &&
+      /^recon-erp-ui-test(\.|$)/i.test(window.location.hostname);
     if (!API_BASE) API_BASE = window.RECON_API_BASE_URL ||
-      (localHost ? 'http://localhost:3000/api/v1' : 'https://recon-erp-api.reconerp.workers.dev/api/v1');
+      (localHost
+        ? 'http://localhost:3000/api/v1'
+        : testHost
+          ? 'https://recon-erp-api-test.reconerp.workers.dev/api/v1'
+          : 'https://recon-erp-api.reconerp.workers.dev/api/v1');
     return API_BASE;
   }
 
@@ -162,7 +168,8 @@
           quoteEmailSent: flag(cfg.quoteEmailSent, false),
           quoteEmailReceived: flag(cfg.quoteEmailReceived, false),
           quoteEmailDespatched: flag(cfg.quoteEmailDespatched, false),
-          quoteEmailFinalReceived: flag(cfg.quoteEmailFinalReceived, false)
+          quoteEmailFinalReceived: flag(cfg.quoteEmailFinalReceived, false),
+          allowNegativeStock: flag(cfg.allowNegativeStock, false)
         };
       });
     },

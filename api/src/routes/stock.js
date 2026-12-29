@@ -15,8 +15,8 @@ router.get('/', authenticateToken, async (req, res) => {
     let params = [];
 
     if (site) {
-      whereClauses.push('st.site_id = ?');
-      params.push(site);
+      whereClauses.push('(CAST(st.site_id AS TEXT) = ? OR LOWER(COALESCE(st.location_id, \'\')) = LOWER(?) OR LOWER(COALESCE(s.name, \'\')) = LOWER(?))');
+      params.push(String(site), String(site), String(site));
     }
     if (category) {
       whereClauses.push('p.category_id = ?');
@@ -30,14 +30,17 @@ router.get('/', authenticateToken, async (req, res) => {
     const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
 
     const stmt = await db.prepare(`
-      SELECT st.*, p.geo, p.description, p.name, p.unit,
+      SELECT st.*,
+             COALESCE(NULLIF(st.location_id, ''), s.name, '') AS location_name,
+             p.geo, p.description, p.name, p.unit,
              c.name as category_name, b.name as brand_name,
-             s.name as supplier_name
+             s2.name as supplier_name
       FROM stock st
       JOIN products p ON st.item_id = p.id
+      LEFT JOIN sites s ON st.site_id = s.id
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN brands b ON p.brand_id = b.id
-      LEFT JOIN suppliers s ON p.supplier_id = s.id
+      LEFT JOIN suppliers s2 ON p.supplier_id = s2.id
       ${whereSql}
       ORDER BY p.geo
     `);
