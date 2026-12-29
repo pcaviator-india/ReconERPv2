@@ -1,3 +1,7 @@
+// Ensure global history cache is always defined before any filter runs
+// (e.g. site-user MutationObserver firing #filterFaena change before fetch finishes).
+window.fullHistory = window.fullHistory || [];
+
 /**
  * Helper function to check if user has management role (Admin, Office, or Manager)
  * @param {Object} user - User object from localStorage

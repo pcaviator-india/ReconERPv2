@@ -3173,120 +3173,205 @@ const IMPLEMENTED = {
       const results = [];
 
       for (const shipment of shipments) {
+        const category = String(shipment.category || 'General').trim() || 'General';
         const items = Array.isArray(shipment.items) ? shipment.items : [];
-        if (!items.length) continue;
-
-        const relatedEmails = Object.prototype.hasOwnProperty.call(shipment, 'emails')
-          ? shipment.emails
-          : (shipment.to || '');
-        const site = String(shipment.site || '').trim();
-        const siteRow = site
-          ? await queryOne(db, `
-              SELECT id, name, site_id, code, suffix
-              FROM sites
-              WHERE lower(trim(name)) = lower(trim(?))
-                 OR lower(trim(site_id)) = lower(trim(?))
-                 OR lower(trim(code)) = lower(trim(?))
-                 OR lower(trim(suffix)) = lower(trim(?))
-              ORDER BY active DESC, id ASC
-              LIMIT 1
-            `, [site, site, site, site])
-          : null;
-        const requisitionId = uuidv4();
-        const requisitionNo = await nextRequisitionNumber(
-          db,
-          resolveSiteSuffix(siteRow),
-          shipment.category || 'General'
-        );
-
-        await exec(db, `
-          INSERT INTO requisitions (
-            id, requisition_no, site_id, site, requested_by, notes, status, category,
-            sub_area, sub_area_no, emails
-          )
-          VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-        `, [
-          requisitionId,
-          requisitionNo,
-          siteRow ? siteRow.id : null,
-          siteRow ? siteRow.name : site,
-          shipment.userName || shipment.currentUserEmail || '',
-          shipment.body || '',
-          shipment.category || 'General',
-          shipment.subArea || '',
-          shipment.subAreaNumber || shipment.subAreaNo || '',
-          relatedEmails || ''
-        ]);
-
-        // --- Notifications: create + auto-subscribe related emails ---
-        try {
-          const reqRecord = {
-            id: requisitionId,
-            requisition_no: requisitionNo,
-            emails: relatedEmails,
-            created_by: shipment.userName || shipment.currentUserEmail || '',
-          };
-          const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
-          await notifyRequisitionEvent(db, appLocals, reqRecord, 'created', actorUserId || '');
-          const emailsArray = parseEmails(relatedEmails);
-          if (emailsArray.length > 0) {
-            await autoSubscribeEmails(db, emailsArray, 'requisition', requisitionId);
-          }
-        } catch (nErr) {
-          console.error('Requisition notification error:', nErr.message);
+        if (!items.length) {
+          results.push({
+            category,
+            saved: false,
+            orderId: '',
+            savedItemsCount: 0,
+            skippedItems: [],
+            pdfUrl: '',
+            emailSent: false,
+            emailError: 'No items in category.',
+            error: 'No items in category.'
+          });
+          continue;
         }
 
-        for (const item of items) {
-          const product = await queryOne(db, 'SELECT id, geo, pn, description, description_es FROM products WHERE geo = ? LIMIT 1', [item.geo]);
-          if (!product) continue;
+        let requisitionId = null;
+        let savedItemsCount = 0;
+        const skippedItems = [];
+        try {
+          const relatedEmails = Object.prototype.hasOwnProperty.call(shipment, 'emails')
+            ? shipment.emails
+            : (shipment.to || '');
+          const site = String(shipment.site || '').trim();
+          const siteRow = site
+            ? await queryOne(db, `
+                SELECT id, name, site_id, code, suffix
+                FROM sites
+                WHERE lower(trim(name)) = lower(trim(?))
+                   OR lower(trim(site_id)) = lower(trim(?))
+                   OR lower(trim(code)) = lower(trim(?))
+                   OR lower(trim(suffix)) = lower(trim(?))
+                ORDER BY active DESC, id ASC
+                LIMIT 1
+              `, [site, site, site, site])
+            : null;
+          requisitionId = uuidv4();
+          const requisitionNo = await nextRequisitionNumber(
+            db,
+            resolveSiteSuffix(siteRow),
+            category
+          );
 
           await exec(db, `
-            INSERT INTO requisition_items (
-              requisition_id, product_id, quantity_requested, notes,
-              geo, pn, description_es, item_notes, supplier_notes, images, status
+            INSERT INTO requisitions (
+              id, requisition_no, site_id, site, requested_by, notes, status, category,
+              sub_area, sub_area_no, emails
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
           `, [
             requisitionId,
-            product.id,
-            Number(item.qty) || 0,
-            item.itemNotes || '',
-            product.geo,
-            item.pn || product.pn || '',
-            item.es || product.description_es || '',
-            item.itemNotes || '',
-            item.supplierNotes || '',
-            Array.isArray(item.images) ? JSON.stringify(item.images) : (item.images || '')
+            requisitionNo,
+            siteRow ? siteRow.id : null,
+            siteRow ? siteRow.name : site,
+            shipment.userName || shipment.currentUserEmail || '',
+            shipment.body || '',
+            category,
+            shipment.subArea || '',
+            shipment.subAreaNumber || shipment.subAreaNo || '',
+            relatedEmails || ''
           ]);
-        }
 
-        // Gate email sending on the DB feature flag (parity with GAS config sheet).
-        // Defaults to disabled when the row is missing.
-        const reqEmailRow = await queryOne(db, "SELECT value FROM config WHERE key = 'reqEmailEnabled' LIMIT 1");
-        const isReqEmailEnabled = reqEmailRow ? String(reqEmailRow.value).toLowerCase() === 'true' : false;
+          for (const item of items) {
+            const product = await queryOne(db, 'SELECT id, geo, pn, description, description_es FROM products WHERE geo = ? LIMIT 1', [item.geo]);
+            if (!product) {
+              skippedItems.push(item.geo || item.pn || 'unknown');
+              continue;
+            }
 
-        let emailResult;
-        if (!isReqEmailEnabled) {
-          emailResult = { emailSent: false, emailError: 'Requisition email delivery is not enabled.' };
-        } else {
-          try {
-            emailResult = await sendRequirementEmail(db, shipment, requisitionNo, authenticatedUser);
-          } catch (error) {
-            emailResult = { emailSent: false, emailError: error.message };
+            await exec(db, `
+              INSERT INTO requisition_items (
+                requisition_id, product_id, quantity_requested, notes,
+                geo, pn, description_es, item_notes, supplier_notes, images, status
+              )
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            `, [
+              requisitionId,
+              product.id,
+              Number(item.qty) || 0,
+              item.itemNotes || '',
+              product.geo,
+              item.pn || product.pn || '',
+              item.es || product.description_es || '',
+              item.itemNotes || '',
+              item.supplierNotes || '',
+              Array.isArray(item.images) ? JSON.stringify(item.images) : (item.images || '')
+            ]);
+            savedItemsCount++;
           }
+
+          // Do not leave an empty requisition header if no items could be matched/inserted.
+          if (savedItemsCount === 0) {
+            await exec(db, 'DELETE FROM requisitions WHERE id = ?', [requisitionId]);
+            requisitionId = null;
+            const errMsg = `No valid catalog products found for category ${category}` +
+              (skippedItems.length ? ` (missing GEO: ${skippedItems.join(', ')})` : '');
+            console.error('[processMassOrders] Empty items:', { category, site, itemCount: items.length, skippedItems });
+            results.push({
+              category,
+              saved: false,
+              orderId: '',
+              savedItemsCount: 0,
+              skippedItems,
+              pdfUrl: '',
+              emailSent: false,
+              emailError: errMsg,
+              error: errMsg
+            });
+            continue;
+          }
+
+          if (skippedItems.length) {
+            console.warn('[processMassOrders] Some items skipped:', { category, requisitionNo, skippedItems });
+          }
+
+          // --- Notifications: create + auto-subscribe related emails ---
+          try {
+            const reqRecord = {
+              id: requisitionId,
+              requisition_no: requisitionNo,
+              emails: relatedEmails,
+              created_by: shipment.userName || shipment.currentUserEmail || '',
+            };
+            const actorUserId = authenticatedUser && (authenticatedUser.userId || authenticatedUser.user_id);
+            await notifyRequisitionEvent(db, appLocals, reqRecord, 'created', actorUserId || '');
+            const emailsArray = parseEmails(relatedEmails);
+            if (emailsArray.length > 0) {
+              await autoSubscribeEmails(db, emailsArray, 'requisition', requisitionId);
+            }
+          } catch (nErr) {
+            console.error('Requisition notification error:', nErr.message);
+          }
+
+          // Gate email sending on the DB feature flag (parity with GAS config sheet).
+          // Defaults to disabled when the row is missing.
+          const reqEmailRow = await queryOne(db, "SELECT value FROM config WHERE key = 'reqEmailEnabled' LIMIT 1");
+          const isReqEmailEnabled = reqEmailRow ? String(reqEmailRow.value).toLowerCase() === 'true' : false;
+
+          let emailResult;
+          if (!isReqEmailEnabled) {
+            emailResult = { emailSent: false, emailError: 'Requisition email delivery is not enabled.' };
+          } else {
+            try {
+              emailResult = await sendRequirementEmail(db, shipment, requisitionNo, authenticatedUser);
+            } catch (error) {
+              emailResult = { emailSent: false, emailError: error.message };
+            }
+          }
+          results.push({
+            category,
+            saved: true,
+            orderId: requisitionNo,
+            savedItemsCount,
+            skippedItems,
+            pdfUrl: '',
+            ...emailResult
+          });
+        } catch (shipErr) {
+          console.error('[processMassOrders] Category failed:', {
+            category,
+            site: shipment.site,
+            itemCount: items.length,
+            error: shipErr && shipErr.message ? shipErr.message : String(shipErr)
+          });
+          if (requisitionId && savedItemsCount === 0) {
+            try { await exec(db, 'DELETE FROM requisitions WHERE id = ?', [requisitionId]); } catch (_) {}
+          }
+          const errMsg = (shipErr && shipErr.message) ? shipErr.message : String(shipErr);
+          results.push({
+            category,
+            saved: false,
+            orderId: '',
+            savedItemsCount,
+            skippedItems,
+            pdfUrl: '',
+            emailSent: false,
+            emailError: errMsg,
+            error: errMsg
+          });
         }
-        results.push({
-          orderId: requisitionNo,
-          pdfUrl: '',
-          ...emailResult
-        });
       }
 
+      const savedCategories = results.filter((r) => r.saved).map((r) => r.category);
+      const failedCategories = results.filter((r) => !r.saved).map((r) => r.category);
+      const allSaved = failedCategories.length === 0;
+
       return {
-        success: true,
+        success: allSaved,
+        allSaved,
+        savedCategories,
+        failedCategories,
         data: results,
         emailConfigured: results.some((result) => result.emailSent === true),
-        message: 'Requirements saved.'
+        message: allSaved
+          ? 'Requirements saved.'
+          : (savedCategories.length
+              ? `Saved: ${savedCategories.join(', ')}. Failed: ${failedCategories.join(', ')}.`
+              : `Failed to save requirement(s): ${failedCategories.join(', ')}.`)
       };
     }
 

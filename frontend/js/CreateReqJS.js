@@ -1965,41 +1965,15 @@ window.finalizeReq = function() {
     return Swal.fire(i18n("msg_error"), i18n("sub_area_number_required"), "error");
   }
 
-  // If editing a draft, delete the draft rows first then continue
+  // Defer deleting any loaded draft until processMassOrders confirms ALL
+  // categories were saved. If any category fails, it is preserved as a draft.
   const draftIdsToDelete = Object.keys(window.currentDraftIds || {}).map(function(category) {
     return window.currentDraftIds[category];
   }).filter(Boolean);
   if (!draftIdsToDelete.length && window.currentDraftId) draftIdsToDelete.push(window.currentDraftId);
-  if (draftIdsToDelete.length) {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> ' + getI18nText('draft_finalizing');
-    
-    google.script.run
-      .withSuccessHandler(function(res) {
-        if (res.success) {
-          window.currentDraftId = null;
-          window.currentDraftIds = {};
-          invalidateReqDraftCache();
-          btn.innerHTML = '<i class="bi bi-eye me-2"></i> ' + getI18nText('preview_email');
-          window.updateDraftCount();
-          // Continue with normal flow after draft deletion
-          continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSubAreaNumber, btn);
-        } else {
-          btn.disabled = false;
-          btn.innerHTML = '<i class="bi bi-eye me-2"></i> ' + getI18nText('preview_email');
-          Swal.fire(getI18nText('msg_error'), res.message, 'error');
-        }
-      })
-      .withFailureHandler(function(err) {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-eye me-2"></i> ' + getI18nText('preview_email');
-        Swal.fire(getI18nText('msg_error'), String(err), 'error');
-      })
-      .deleteDraftRows(draftIdsToDelete);
-    return;
-  }
+  window.pendingDraftIdsToDelete = draftIdsToDelete;
 
-  // Normal flow (not editing a draft)
+  // Normal flow
   continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSubAreaNumber, btn);
 };
 
@@ -2205,16 +2179,29 @@ function continueFinalizeReq(currentCart, user, finalSite, finalSubArea, finalSu
 
       google.script.run
         .withSuccessHandler(function(res) {
-          if (res.success) {
+          const check = window.evaluateMassOrderResult_(shipments, res);
+          if (check.allSaved) {
+            window.cleanupPendingDrafts_();
             const modalEl = document.getElementById('emailModal');
             const modal = new bootstrap.Modal(modalEl);
             modal.show();
-            window.showDirectSuccessUI(res, btn); 
+            window.showDirectSuccessUI({ ...res, data: check.savedResults }, btn);
           } else {
-            Swal.fire(getI18nText('msg_error'), res.message, "error");
-            btn.innerText = getI18nText('btn_preview_email');
-            btn.disabled = false;
+            window.saveUnsavedShipmentsAsDraft_(check.unsavedShipments, check.savedResults, check.failedReasons, res && res.message, function() {
+              if (btn) {
+                btn.innerText = getI18nText('btn_preview_email');
+                btn.disabled = false;
+              }
+            });
           }
+        })
+        .withFailureHandler(function(err) {
+          window.saveUnsavedShipmentsAsDraft_(shipments, [], {}, String(err), function() {
+            if (btn) {
+              btn.innerText = getI18nText('btn_preview_email');
+              btn.disabled = false;
+            }
+          });
         })
         .processMassOrders(shipments);
     }
@@ -2604,13 +2591,16 @@ window.confirmAndSend = function() {
 
   google.script.run
     .withSuccessHandler(function(res) {
-      if (res && res.success) {
-        const emailWarning = res.emailConfigured === false || (Array.isArray(res.data) &&
-          res.data.some(order => order && order.emailSent === false));
+      const check = window.evaluateMassOrderResult_(finalShipments, res);
+      if (check.allSaved) {
+        window.cleanupPendingDrafts_();
+        const savedData = check.savedResults;
+        const emailWarning = res.emailConfigured === false || (Array.isArray(savedData) &&
+          savedData.some(order => order && order.emailSent === false));
         // Surface the concrete reason (if any) so the message is actionable,
         // not just a generic "not configured."
-        const firstEmailError = Array.isArray(res.data)
-          ? res.data.find(order => order && order.emailError)?.emailError || ''
+        const firstEmailError = Array.isArray(savedData)
+          ? savedData.find(order => order && order.emailError)?.emailError || ''
           : '';
         const emailHint = firstEmailError ? ` — ${firstEmailError}` : '';
         modalBody.innerHTML = `
@@ -2633,7 +2623,7 @@ window.confirmAndSend = function() {
         }
 
         const downloadList = document.getElementById('pdfDownloadList');
-        res.data.forEach(order => {
+        savedData.forEach(order => {
           const div = document.createElement('div');
           div.className = "d-flex justify-content-between align-items-center border rounded p-2 mb-2 bg-light";
           const emailStatus = order.emailSent
@@ -2672,24 +2662,197 @@ window.confirmAndSend = function() {
         window.cart = [];
         window.draftNotes = '';
         window.currentDraftId = null;
+        window.currentDraftIds = {};
         if (window.updateCartUI) window.updateCartUI();
 
       } else {
-        Swal.fire(getI18nText('msg_error'), res.message, "error");
-        if(btn) {
+        window.saveUnsavedShipmentsAsDraft_(check.unsavedShipments, check.savedResults, check.failedReasons, res && res.message, function() {
+          if (btn) {
             btn.disabled = false;
             btn.innerText = getI18nText('btn_try_again');
-        }
+          }
+          if (check.savedResults.length && window.refreshHistory) window.refreshHistory();
+        });
       }
     })
     .withFailureHandler(function(err) {
-      Swal.fire(getI18nText('msg_error'), String(err), "error");
-      if(btn) {
-        btn.disabled = false;
-        btn.innerText = getI18nText('btn_try_again');
-      }
+      window.saveUnsavedShipmentsAsDraft_(finalShipments, [], {}, String(err), function() {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = getI18nText('btn_try_again');
+        }
+      });
     })
     .processMassOrders(finalShipments);
+};
+
+// Verify every submitted category returned a saved requisition orderId.
+window.evaluateMassOrderResult_ = function(submittedShipments, res) {
+  const list = Array.isArray(submittedShipments) ? submittedShipments : [];
+  const data = (res && Array.isArray(res.data)) ? res.data : [];
+  const savedResults = [];
+  const unsavedShipments = [];
+  const failedReasons = {};
+
+  list.forEach(function(shipment, idx) {
+    const catKey = String((shipment && shipment.category) || 'GENERAL').trim().toUpperCase();
+    // Match by category first (new API), fallback to positional index for legacy responses
+    let match = data.find(function(r) {
+      return r && r.category && String(r.category).trim().toUpperCase() === catKey;
+    });
+    if (!match && data.length === list.length && data[idx] && !data[idx].category) {
+      match = data[idx];
+    }
+
+    const isSaved = !!(match && match.saved !== false && String(match.orderId || '').trim());
+    if (isSaved) {
+      savedResults.push(match);
+    } else {
+      unsavedShipments.push(shipment);
+      failedReasons[catKey] = (match && (match.error || match.emailError))
+        || (res && res.message)
+        || 'Requirement was not saved.';
+    }
+  });
+
+  return {
+    allSaved: list.length > 0 && unsavedShipments.length === 0,
+    savedResults: savedResults,
+    unsavedShipments: unsavedShipments,
+    failedReasons: failedReasons
+  };
+};
+
+// Delete drafts that were loaded for editing only after all categories saved.
+window.cleanupPendingDrafts_ = function() {
+  const ids = Array.isArray(window.pendingDraftIdsToDelete) ? window.pendingDraftIdsToDelete.filter(Boolean) : [];
+  window.pendingDraftIdsToDelete = [];
+  if (!ids.length) return;
+  google.script.run
+    .withSuccessHandler(function() {
+      window.currentDraftId = null;
+      window.currentDraftIds = {};
+      invalidateReqDraftCache();
+      if (window.updateDraftCount) window.updateDraftCount();
+    })
+    .withFailureHandler(function(err) {
+      console.warn('Failed to delete finalized draft rows:', err);
+    })
+    .deleteDraftRows(ids);
+};
+
+// Auto-save any category shipments that failed to persist so nothing is lost.
+window.saveUnsavedShipmentsAsDraft_ = function(unsavedShipments, savedResults, failedReasons, fallbackError, doneCb) {
+  const unsaved = Array.isArray(unsavedShipments) ? unsavedShipments : [];
+  const saved = Array.isArray(savedResults) ? savedResults : [];
+  const reasons = failedReasons || {};
+
+  // Keep only the unsaved categories' items in the cart
+  const unsavedCatSet = new Set(unsaved.map(function(s) {
+    return String((s && s.category) || 'GENERAL').trim().toUpperCase();
+  }));
+  window.cart = (window.cart || []).filter(function(item) {
+    return unsavedCatSet.has(String((item && item.category) || 'GENERAL').trim().toUpperCase());
+  });
+  if (window.updateCartUI) window.updateCartUI();
+
+  // Delete loaded drafts for categories that DID save
+  const pendingIds = window.currentDraftIds || {};
+  const savedDraftIdsToDelete = [];
+  saved.forEach(function(r) {
+    const k = String((r && r.category) || '').trim().toUpperCase();
+    if (k && pendingIds[k]) {
+      savedDraftIdsToDelete.push(pendingIds[k]);
+      delete pendingIds[k];
+    }
+  });
+  window.pendingDraftIdsToDelete = [];
+  if (savedDraftIdsToDelete.length) {
+    google.script.run
+      .withSuccessHandler(function() { invalidateReqDraftCache(); if (window.updateDraftCount) window.updateDraftCount(); })
+      .withFailureHandler(function() {})
+      .deleteDraftRows(savedDraftIdsToDelete);
+  }
+
+  const esc = window.escapeHtml || function(v) {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  };
+  const savedHtml = saved.length
+    ? '<div class="text-start small mb-2"><strong>Saved Requirements:</strong><ul class="mb-0">' +
+        saved.map(function(r) {
+          return '<li>' + esc((r.category || '') + (r.orderId ? ' — ' + r.orderId : '')) + '</li>';
+        }).join('') +
+      '</ul></div>'
+    : '';
+  const failedListHtml = unsaved.length
+    ? '<ul class="mb-0">' + unsaved.map(function(s) {
+        const k = String((s && s.category) || 'GENERAL').trim().toUpperCase();
+        return '<li><b>' + esc(k) + '</b>: ' + esc(reasons[k] || fallbackError || 'Not saved') + '</li>';
+      }).join('') + '</ul>'
+    : esc(fallbackError || 'Not saved');
+
+  const draftPayload = unsaved.map(function(s) {
+    const k = String((s && s.category) || 'GENERAL').trim().toUpperCase();
+    return {
+      draftId: (window.currentDraftIds && window.currentDraftIds[k]) || undefined,
+      to: s.to || s.emails || '',
+      subject: s.subject || (getI18nText('email_preview_requirement_prefix') + k),
+      body: s.body || window.draftNotes || 'Internal Requirement Generated',
+      category: k,
+      items: s.items || [],
+      site: s.site || '',
+      subArea: s.subArea || '',
+      subAreaNumber: s.subAreaNumber || s.subAreaNo || '',
+      userName: s.userName || '',
+      currentUserEmail: s.currentUserEmail || ''
+    };
+  });
+
+  if (!draftPayload.length) {
+    Swal.fire({
+      icon: 'error',
+      title: getI18nText('msg_error'),
+      html: savedHtml + '<div class="text-start small">' + failedListHtml + '</div>'
+    });
+    if (typeof doneCb === 'function') doneCb();
+    return;
+  }
+
+  google.script.run
+    .withSuccessHandler(function(draftRes) {
+      if (draftRes && draftRes.success) {
+        (draftRes.drafts || []).forEach(function(savedDraft) {
+          if (savedDraft && savedDraft.draftId && savedDraft.category) {
+            window.currentDraftIds = window.currentDraftIds || {};
+            window.currentDraftIds[String(savedDraft.category).trim().toUpperCase()] = savedDraft.draftId;
+          }
+        });
+        const remainingIds = Object.keys(window.currentDraftIds || {});
+        window.currentDraftId = remainingIds.length === 1 ? window.currentDraftIds[remainingIds[0]] : null;
+        invalidateReqDraftCache();
+        if (window.updateDraftCount) window.updateDraftCount();
+      }
+      const draftNote = (draftRes && draftRes.success)
+        ? '<div class="alert alert-warning py-2 small mt-2 mb-0"><i class="bi bi-pencil-square me-1"></i>Unsaved category(ies) were automatically saved to <strong>Drafts</strong>.</div>'
+        : '<div class="alert alert-danger py-2 small mt-2 mb-0">Could not auto-save to Drafts — items remain in your cart.</div>';
+      Swal.fire({
+        icon: saved.length ? 'warning' : 'error',
+        title: saved.length ? 'Partially Saved' : 'Not Saved — Moved to Draft',
+        html: savedHtml + '<div class="text-start small"><strong>Not Saved:</strong>' + failedListHtml + '</div>' + draftNote
+      });
+      if (typeof doneCb === 'function') doneCb();
+    })
+    .withFailureHandler(function(draftErr) {
+      Swal.fire({
+        icon: 'error',
+        title: saved.length ? 'Partially Saved' : getI18nText('msg_error'),
+        html: savedHtml +
+          '<div class="text-start small"><strong>Not Saved:</strong>' + failedListHtml + '</div>' +
+          '<div class="alert alert-danger py-2 small mt-2 mb-0">Auto-draft failed (' + esc(String(draftErr)) + '). Items remain in your cart.</div>'
+      });
+      if (typeof doneCb === 'function') doneCb();
+    })
+    .saveDraft(draftPayload);
 };
 
 function getReqNotificationEmails() {

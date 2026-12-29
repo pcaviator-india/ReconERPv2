@@ -783,8 +783,10 @@
             String(candidate.textContent || "").trim().toLowerCase() === userSite.toLowerCase();
         });
         if (!option) return;
-        select.value = option.value;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
+        if (select.value !== option.value) {
+          select.value = option.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
       });
     };
 
