@@ -587,10 +587,14 @@ window.renderReqList_ = function(data) {
         
         <!-- PDF ICON LOGIC START -->
         ${main.pdfUrl ? `
-          <a href="${main.pdfUrl}" target="_blank" class="ms-2 text-danger" title="Download Requirement PDF" onclick="event.stopPropagation()">
+          <a href="${escAttr(main.pdfUrl)}" target="_blank" class="ms-2 text-danger" title="Download Requirement PDF" onclick="event.stopPropagation()">
             <i class="bi bi-file-pdf-fill" style="font-size: 1.1rem;"></i>
           </a>
-        ` : ''}
+        ` : `
+          <button type="button" class="btn btn-link btn-sm p-0 ms-2 text-danger align-baseline" title="Download Requirement PDF" onclick="event.stopPropagation(); window.exportReqCardToPdf('${escAttr(orderId)}')">
+            <i class="bi bi-file-pdf-fill" style="font-size: 1.1rem;"></i>
+          </button>
+        `}
         <!-- PDF ICON LOGIC END -->
 
         <!-- NOTES ICON: shown only when the requester left notes on the requirement -->
@@ -809,8 +813,8 @@ window.renderReqCardsBody_ = function(data) {
       ? '<br><small class="text-muted"><i class="bi bi-geo-alt me-1"></i>' + escHtml(main.subArea) + (main.subAreaNo ? ' #' + escHtml(main.subAreaNo) : '') + '</small>'
       : '';
     const pdfBtn = main.pdfUrl
-      ? '<a href="' + main.pdfUrl + '" target="_blank" class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation()" title="PDF"><i class="bi bi-file-pdf"></i></a>'
-      : '';
+      ? '<a href="' + escAttr(main.pdfUrl) + '" target="_blank" class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation()" title="PDF"><i class="bi bi-file-pdf"></i></a>'
+      : '<button type="button" class="btn btn-sm btn-outline-danger pdf-export-btn" data-orderid="' + escAttr(orderId) + '" title="Export to PDF"><i class="bi bi-file-pdf"></i></button>';
     const xlsxBtn = '<button type="button" class="btn btn-sm btn-outline-success xlsx-export-btn" data-orderid="' + escAttr(orderId) + '" title="Export to Excel"><i class="bi bi-file-earmark-excel"></i></button>';
     const notesIcon = main.notes
       ? '<i class="bi bi-sticky-fill text-warning ms-1" style="cursor:help;" title="' + escAttr(window.notesToPlainText(main.notes, 160)) + '" onclick="event.stopPropagation()"></i>'
@@ -826,6 +830,13 @@ window.renderReqCardsBody_ = function(data) {
       cardTintClass: cardTintClass
     });
     box.appendChild(cardEl);
+    const pdfEl = cardEl.querySelector('.pdf-export-btn');
+    if (pdfEl) {
+      pdfEl.addEventListener('click', function(e) {
+        e.stopPropagation();
+        window.exportReqCardToPdf(this.getAttribute('data-orderid'));
+      });
+    }
     const xlsxEl = cardEl.querySelector('.xlsx-export-btn');
     if (xlsxEl) {
       xlsxEl.addEventListener('click', function(e) {
@@ -1292,6 +1303,29 @@ async function writeReqTemplateWorkbook_(groups, fileName) {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   }), fileName);
 }
+
+/** Export a single requirement as PDF directly from List or Card view. */
+window.exportReqCardToPdf = function(orderId) {
+  orderId = String(orderId);
+  var rows = (typeof fullHistory !== 'undefined' && Array.isArray(fullHistory))
+    ? fullHistory.filter(function(row) { return reqExportOrderId_(row) === orderId; })
+    : [];
+  if (!rows.length) {
+    alert('No data found for requirement #' + orderId);
+    return;
+  }
+
+  var safeId = orderId.replace(/[^a-z0-9]/gi, '_');
+  var fileName = 'Req_' + safeId + '_' + new Date().toISOString().slice(0, 10) + '.pdf';
+  var headers = ['Order #', 'Date', 'Site', 'Geo', 'P/N', 'Description', 'Qty', 'Despatched', 'Final Received', 'Status'];
+  var keys = ['order', 'fecha', 'faena', 'geo', 'pn', 'desc', 'cant', 'despatchedQty', 'finalReceivedQty', 'estado'];
+  try {
+    exportAsPdf(rows, headers, keys, 'Requirement #' + orderId, fileName);
+  } catch (err) {
+    console.error('[exportReqCardToPdf] Failed:', err);
+    alert((typeof getI18nText === 'function' ? getI18nText('msg_sys_error') : 'System Error:') + ' ' + String(err));
+  }
+};
 
 /** Export a card's requirement using the shared one-sheet Req template. */
 window.exportReqCardToXlsx = async function(orderId) {
@@ -2240,8 +2274,8 @@ function exportAsPdf(data, headers, keys, title, fileName) {
   }
   var doc = new jsPdfCtor({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   var autoTable = typeof doc.autoTable === 'function'
-    ? doc.autoTable
-    : (typeof window.autoTable === 'function' ? function(opts) { window.autoTable(doc, opts); } : null);
+    ? function(opts) { return doc.autoTable(opts); }
+    : (typeof window.autoTable === 'function' ? function(opts) { return window.autoTable(doc, opts); } : null);
   if (!autoTable) {
     throw new Error('PDF autotable plugin is not available.');
   }
