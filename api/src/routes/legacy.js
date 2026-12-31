@@ -2278,7 +2278,7 @@ const IMPLEMENTED = {
 
     // Users â€” all users for user management (PIN intentionally omitted)
     const userRows = await queryAll(db, `
-      SELECT user_id, email, name, phone, position, site, role, is_active
+      SELECT user_id, email, name, phone, position, site, role, account_type, is_active
       FROM users
       ORDER BY name
     `);
@@ -2291,6 +2291,7 @@ const IMPLEMENTED = {
       position: u.position || '',
       site: u.site || '',
       role: u.role || 'USER',
+      accountType: u.account_type || 'employee',
       active: String(u.is_active === 1 ? 1 : 0),
     }));
 
@@ -4619,15 +4620,19 @@ const IMPLEMENTED = {
       const u = newData || {};
       const userId = String(u.userId || oldIdentifier || '').trim().replace(/[,\s]/g, '');
       const email = String(u.email || '').trim().toLowerCase();
+      const name = String(u.name || '').trim();
+      const rawAccountType = String(u.accountType || '').trim().toLowerCase();
+      const accountType = rawAccountType === 'generic' ? 'generic' : (rawAccountType === 'employee' ? 'employee' : null);
       const isCreate = oldIdentifier == null || String(oldIdentifier).trim() === '';
       if (!/^\d{4}$/.test(userId)) {
         return { success: false, message: 'User ID must be exactly 4 digits.' };
       }
+      if (!name) return { success: false, message: 'Name is required.' };
       if (!email) return { success: false, message: 'Email is required.' };
 
       const existing = isCreate
         ? null
-        : await queryOne(db, 'SELECT id FROM users WHERE user_id = ? LIMIT 1', [String(oldIdentifier).trim().replace(/[,\s]/g, '')]);
+        : await queryOne(db, 'SELECT id, account_type FROM users WHERE user_id = ? LIMIT 1', [String(oldIdentifier).trim().replace(/[,\s]/g, '')]);
       if (!isCreate && !existing) return { success: false, message: 'User account not found.' };
 
       const idOwner = await queryOne(db, 'SELECT id FROM users WHERE user_id = ? LIMIT 1', [userId]);
@@ -4648,29 +4653,31 @@ const IMPLEMENTED = {
         ? bcrypt.hashSync(pin, 10)
         : null;
       if (isCreate) {
+        const finalAccountType = accountType || 'employee';
         await exec(db, `
-          INSERT INTO users (user_id, email, pin_hash, name, phone, position, site, role, is_active)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO users (user_id, email, pin_hash, name, phone, position, site, role, account_type, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [
-          userId, email, pinHash, u.name || null, u.phone || null, u.position || null,
-          u.site || null, u.role || 'USER', u.active === '0' || u.active === 0 ? 0 : 1
+          userId, email, pinHash, name, u.phone || null, u.position || null,
+          u.site || null, u.role || 'USER', finalAccountType, u.active === '0' || u.active === 0 ? 0 : 1
         ]);
-        return { success: true, userId };
+        return { success: true, userId, accountType: finalAccountType };
       }
 
+      const finalAccountType = accountType || existing.account_type || 'employee';
       const params = [
-        userId, email, u.name || null, u.phone || null, u.position || null,
-        u.site || null, u.role || 'operator', u.active === '0' || u.active === 0 ? 0 : 1,
+        userId, email, name, u.phone || null, u.position || null,
+        u.site || null, u.role || 'operator', finalAccountType, u.active === '0' || u.active === 0 ? 0 : 1,
         pinHash, existing.id
       ];
       await exec(db, `
         UPDATE users SET
           user_id = ?, email = ?, name = ?, phone = ?, position = ?, site = ?,
-          role = ?, is_active = ?, pin_hash = COALESCE(?, pin_hash),
+          role = ?, account_type = ?, is_active = ?, pin_hash = COALESCE(?, pin_hash),
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `, params);
-      return { success: true, userId };
+      return { success: true, userId, accountType: finalAccountType };
     }
 
     if (type === 'SubAreas') {

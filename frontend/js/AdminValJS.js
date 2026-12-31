@@ -13,8 +13,8 @@ const valConfig = {
   'Currencies': { title: 'Currencies', cols: ['Name', 'Code', 'Symbol', 'Active'], keys: ['name', 'code', 'symbol', 'active'] },
   'Users': { 
     title: 'User Management', 
-    cols: ['ID', 'PIN', 'Name', 'Email', 'Position', 'Site', 'Role', 'Active'], 
-    keys: ['userId', 'pin', 'name', 'email', 'position', 'site', 'role', 'active'] 
+    cols: ['ID', 'PIN', 'Name', 'Email', 'Position', 'Site', 'Role', 'Type', 'Active'], 
+    keys: ['userId', 'pin', 'name', 'email', 'position', 'site', 'role', 'accountType', 'active'] 
   },
   'SystemConfig': { 
       title: 'System Feature Toggles', 
@@ -53,8 +53,10 @@ window.initValidationModule = function(type) {
   if (filterBar) filterBar.style.display = isSystemConfig ? 'none' : 'flex';
 
   const siteWrap = document.getElementById('valFilterSiteWrap');
+  const typeWrap = document.getElementById('valFilterTypeWrap');
   const activeWrap = document.getElementById('valFilterActiveWrap');
   if (siteWrap) siteWrap.style.display = (currentValType === 'Users') ? 'block' : 'none';
+  if (typeWrap) typeWrap.style.display = (currentValType === 'Users') ? 'block' : 'none';
   if (activeWrap) activeWrap.style.display = (currentValType === 'Users') ? 'block' : 'none';
 
   forceConfigRefresh();
@@ -225,6 +227,9 @@ function renderValRows(data) {
       } else if (currentValType === 'Currencies' && key === 'active') {
         const isActive = Number(val) === 1 || String(val).toLowerCase() === 'true';
         row += `<td data-label="${colLabel}"><span class="badge ${isActive ? 'bg-success' : 'bg-secondary'}">${isActive ? 'Active' : 'Inactive'}</span></td>`;
+      } else if (currentValType === 'Users' && key === 'accountType') {
+        const isGeneric = String(val || '').toLowerCase() === 'generic';
+        row += `<td data-label="${colLabel}"><span class="badge ${isGeneric ? 'bg-info text-dark' : 'bg-light text-dark border'}">${isGeneric ? 'Generic / Site' : 'Employee'}</span></td>`;
       } else {
         row += `<td data-label="${colLabel}">${_escValHtml(val)}</td>`;
       }
@@ -279,9 +284,11 @@ window.toggleSystemConfig = function(key, enabled, input) {
 function _resetValFilters() {
   const searchInput = document.getElementById('valSearchInput');
   const siteSelect  = document.getElementById('valFilterSite');
+  const typeSelect  = document.getElementById('valFilterType');
   const activeSelect = document.getElementById('valFilterActive');
   if (searchInput)  searchInput.value  = '';
   if (siteSelect)   siteSelect.value   = '';
+  if (typeSelect)   typeSelect.value   = '';
   if (activeSelect) activeSelect.value = '';
   const countEl = document.getElementById('valFilterCount');
   if (countEl) countEl.innerText = '';
@@ -302,6 +309,7 @@ function applyValFilters() {
 
   const searchText   = (document.getElementById('valSearchInput')?.value  || '').toLowerCase().trim();
   const siteFilter   = (document.getElementById('valFilterSite')?.value   || '').toLowerCase().trim();
+  const typeFilter   = (document.getElementById('valFilterType')?.value   || '').toLowerCase().trim();
   const activeFilter = (document.getElementById('valFilterActive')?.value || '').trim();
 
   let filtered = currentValData;
@@ -322,6 +330,13 @@ function applyValFilters() {
   if (currentValType === 'Users' && siteFilter) {
     filtered = filtered.filter(item =>
       String(item.site || '').toLowerCase() === siteFilter
+    );
+  }
+
+  // 2b. Account Type dropdown (Users only)
+  if (currentValType === 'Users' && typeFilter) {
+    filtered = filtered.filter(item =>
+      String(item.accountType || 'employee').toLowerCase() === typeFilter
     );
   }
 
@@ -348,7 +363,7 @@ function applyValFilters() {
 
   document.addEventListener('change', function (event) {
     if (!event.target) return;
-    if (event.target.id === 'valFilterSite' || event.target.id === 'valFilterActive') {
+    if (event.target.id === 'valFilterSite' || event.target.id === 'valFilterType' || event.target.id === 'valFilterActive') {
       applyValFilters();
     }
   });
@@ -368,6 +383,39 @@ window.handleUserEmployeeChange = function(payloadString) {
   document.getElementById('val_input_position').value = tokens[2] || '';
 };
 
+// Global handler for switching between Employee and Generic/Site account mode in Add User modal
+window.handleUserAccountTypeChange = function(accountType) {
+  const isGeneric = accountType === 'generic';
+  const rosterWrap = document.getElementById('user_employee_select_wrap');
+  const rosterSel = document.getElementById('user_employee_select');
+  const typeInput = document.getElementById('val_input_accountType');
+  if (typeInput) typeInput.value = isGeneric ? 'generic' : 'employee';
+
+  if (rosterWrap) rosterWrap.style.display = isGeneric ? 'none' : 'block';
+  if (isGeneric && rosterSel) rosterSel.value = '';
+
+  const fieldPlaceholders = {
+    name: isGeneric ? 'e.g. Bodega Norte' : '',
+    email: isGeneric ? 'e.g. bodega-norte@company.com' : '',
+    position: isGeneric ? 'e.g. Site Account' : ''
+  };
+
+  ['name', 'email', 'position'].forEach(key => {
+    const el = document.getElementById('val_input_' + key);
+    if (!el) return;
+    el.readOnly = !isGeneric;
+    el.classList.toggle('bg-light', !isGeneric);
+    el.classList.toggle('text-muted', !isGeneric);
+    if (isGeneric) {
+      el.placeholder = fieldPlaceholders[key] || '';
+      el.value = '';
+    } else {
+      el.placeholder = '';
+      if (!rosterSel || !rosterSel.value) el.value = '';
+    }
+  });
+};
+
 window.openValModal = function(index = -1) {
   const config = valConfig[currentValType];
   const item = (index > -1) ? currentValData[index] : {};
@@ -375,33 +423,41 @@ window.openValModal = function(index = -1) {
   
   let formHtml = `<input type="hidden" id="editIdx" value="${index}">`;
 
-  // Inject Employee Dropdown selection context if we are in User Creation (Add Mode)
- // Inject Employee Dropdown selection context if we are in User Creation (Add Mode)
-if (currentValType === 'Users' && index === -1) {
-  const activeUserEmails = currentValData
-    .map(u => String(u.email || '').toLowerCase().trim())
-    .filter(Boolean);
-  const eligibleRoster = (window.cachedPeople || []).filter(p => {
-    if (!p || !p.name || p.active === false) return false;
-    const email = String(p.email || '').toLowerCase().trim();
-    return !email || !activeUserEmails.includes(email);
-  });
+  // Inject Account Type selector & Employee Dropdown if we are in User Creation (Add Mode)
+  if (currentValType === 'Users' && index === -1) {
+    const activeUserEmails = currentValData
+      .map(u => String(u.email || '').toLowerCase().trim())
+      .filter(Boolean);
+    const eligibleRoster = (window.cachedPeople || []).filter(p => {
+      if (!p || !p.name || p.active === false) return false;
+      const email = String(p.email || '').toLowerCase().trim();
+      return !email || !activeUserEmails.includes(email);
+    });
 
-  eligibleRoster.sort((a, b) => a.name.localeCompare(b.name));
-  
-  formHtml += `
-    <div class="mb-3 bg-light p-3 border rounded">
-      <label class="form-label fw-bold text-primary">Link Account to Roster Profile</label>
-      <select id="user_employee_select" class="form-select border-primary" onchange="handleUserEmployeeChange(this.value)">
-        <option value="">-- Choose Employee --</option>
-          ${eligibleRoster.map(p => `
-            <option value="${p.name}|${p.email}|${p.department}">
-              ${p.name} ${p.rut ? `[${p.rut}]` : ''}
-            </option>
-          `).join('')}
-      </select>
-    </div>`;
-}
+    eligibleRoster.sort((a, b) => a.name.localeCompare(b.name));
+    
+    formHtml += `
+      <div class="mb-3">
+        <label class="form-label fw-bold">Account Type</label>
+        <div class="btn-group w-100" role="group" aria-label="Account Type">
+          <input type="radio" class="btn-check" name="user_account_type_radio" id="acct_type_employee" value="employee" checked onchange="handleUserAccountTypeChange('employee')">
+          <label class="btn btn-outline-primary" for="acct_type_employee"><i class="bi bi-person-badge me-1"></i>Employee (from Roster)</label>
+          <input type="radio" class="btn-check" name="user_account_type_radio" id="acct_type_generic" value="generic" onchange="handleUserAccountTypeChange('generic')">
+          <label class="btn btn-outline-primary" for="acct_type_generic"><i class="bi bi-building me-1"></i>Generic / Site Account</label>
+        </div>
+      </div>
+      <div id="user_employee_select_wrap" class="mb-3 bg-light p-3 border rounded">
+        <label class="form-label fw-bold text-primary">Link Account to Roster Profile</label>
+        <select id="user_employee_select" class="form-select border-primary" onchange="handleUserEmployeeChange(this.value)">
+          <option value="">-- Choose Employee --</option>
+            ${eligibleRoster.map(p => `
+              <option value="${_escValHtml(p.name)}|${_escValHtml(p.email)}|${_escValHtml(p.department)}">
+                ${_escValHtml(p.name)} ${p.rut ? `[${_escValHtml(p.rut)}]` : ''}
+              </option>
+            `).join('')}
+        </select>
+      </div>`;
+  }
 
   config.keys.forEach((key, i) => {
     const label = config.cols[i];
@@ -448,6 +504,21 @@ if (currentValType === 'Users' && index === -1) {
         </select>
       </div>`;
     }
+    // 3b. Account Type for Users (hidden on Add since radio controls it; selectable on Edit)
+    else if (currentValType === 'Users' && key === 'accountType') {
+      const acctVal = String(val || 'employee').toLowerCase() === 'generic' ? 'generic' : 'employee';
+      if (index === -1) {
+        formHtml += `<input type="hidden" id="val_input_${key}" value="employee">`;
+      } else {
+        formHtml += `<div class="mb-3">
+          <label class="form-label fw-bold">${label}</label>
+          <select id="val_input_${key}" class="form-select">
+            <option value="employee" ${acctVal === 'employee' ? 'selected' : ''}>Employee</option>
+            <option value="generic" ${acctVal === 'generic' ? 'selected' : ''}>Generic / Site Account</option>
+          </select>
+        </div>`;
+      }
+    }
     // 4. TOGGLE: Active Status for Users
     else if (currentValType === 'Users' && key === 'active') {
       formHtml += `<div class="mb-3">
@@ -493,11 +564,14 @@ if (currentValType === 'Users' && index === -1) {
     }
     // 6. DEFAULT & LOCKED MASTERS HANDLING
     else {
-      // Guard Lockout: Prevent typing override on fields mapped from Roster Data
-      const coreUserKeys = ['userId', 'name', 'email', 'position'];
-      const isReadOnly = currentValType === 'Users' && coreUserKeys.includes(key) &&
-        !(index === -1 && key === 'userId');
-      const readOnlyAttrs = isReadOnly ? 'readonly bg-light text-muted' : '';
+      // On Add User (default Employee mode), lock fields populated from Roster Data.
+      // On Edit User, keep userId locked but allow editing name, email, and position.
+      const coreUserKeys = ['name', 'email', 'position'];
+      const isUserIdLocked = currentValType === 'Users' && key === 'userId' && index !== -1;
+      const isRosterFieldLocked = currentValType === 'Users' && index === -1 && coreUserKeys.includes(key);
+      const isReadOnly = isUserIdLocked || isRosterFieldLocked;
+      const readOnlyAttrs = isReadOnly ? 'readonly' : '';
+      const readOnlyClass = isReadOnly ? ' bg-light text-muted' : '';
       const userIdAttrs = currentValType === 'Users' && key === 'userId'
         ? `maxlength="4" inputmode="numeric" pattern="[0-9]{4}" ${index === -1 ? 'placeholder="Enter 4-digit ID"' : ''}`
         : '';
@@ -505,7 +579,7 @@ if (currentValType === 'Users' && index === -1) {
       formHtml += `
         <div class="mb-3">
           <label class="form-label fw-bold">${label}</label>
-          <input type="text" id="val_input_${key}" class="form-control" value="${_escValHtml(val)}" ${readOnlyAttrs} ${userIdAttrs}>
+          <input type="text" id="val_input_${key}" class="form-control${readOnlyClass}" value="${_escValHtml(val)}" ${readOnlyAttrs} ${userIdAttrs}>
         </div>`;
     }
   });
@@ -549,13 +623,21 @@ window.saveValItem = function() {
     newData.status = isTruthy ? 1 : 0; 
   }
 
-  if (currentValType === 'Users' && idx === '-1') {
+  if (currentValType === 'Users') {
     if (!/^\d{4}$/.test(newData.userId || '')) {
       alert('User ID must be exactly 4 digits.');
       return;
     }
-    if (!/^\d{4}$/.test(newData.pin || '')) {
+    if (idx === '-1' && !/^\d{4}$/.test(newData.pin || '')) {
       alert('PIN must be exactly 4 digits for a new user.');
+      return;
+    }
+    if (!newData.name) {
+      alert('Name is required.');
+      return;
+    }
+    if (!newData.email) {
+      alert('Email is required.');
       return;
     }
   }

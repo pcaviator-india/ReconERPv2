@@ -8,7 +8,7 @@ router.get('/', authenticateToken, async (req, res) => {
   try {
     const db = req.app.locals.db;
     const statement = await db.prepare(`
-      SELECT user_id, email, name, phone, position, site, role, sign_link, is_active, pin_hash
+      SELECT user_id, email, name, phone, position, site, role, account_type, sign_link, is_active, pin_hash
       FROM users
       ORDER BY name COLLATE NOCASE, user_id
     `);
@@ -27,6 +27,7 @@ router.get('/', authenticateToken, async (req, res) => {
         position: row.position || '',
         site: row.site || '',
         role: row.role || 'operator',
+        accountType: row.account_type || 'employee',
         signLink: row.sign_link || '',
         active: Number(row.is_active) === 1 ? 1 : 0
       }))

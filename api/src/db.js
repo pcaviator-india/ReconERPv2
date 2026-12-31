@@ -113,6 +113,7 @@ const COLUMN_MIGRATIONS = [
   // users
   ['users', 'phone', 'TEXT'],
   ['users', 'position', 'TEXT'],
+  ['users', 'account_type', "TEXT DEFAULT 'employee'"],
   ['users', 'sign_link', 'TEXT'],
   ['users', 'created_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],
   ['users', 'updated_at', 'TEXT DEFAULT CURRENT_TIMESTAMP'],

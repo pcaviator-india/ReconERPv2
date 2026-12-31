@@ -1,4 +1,4 @@
-﻿-- RECON ERP D1 Schema (SQLite-compatible)
+-- RECON ERP D1 Schema (SQLite-compatible)
 -- Aligned with API routes in src/routes/
 -- Run on Cloudflare: wrangler d1 execute recon-erp --file=./schema.sql
 -- Run locally: automatically applied via scripts/seed.js
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS users (
   position TEXT,
   site TEXT,
   role TEXT DEFAULT 'operator',
+  account_type TEXT DEFAULT 'employee',
   sign_link TEXT,
   is_active INTEGER DEFAULT 1,
   last_seen TEXT,
